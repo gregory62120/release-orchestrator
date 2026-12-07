@@ -1,0 +1,182 @@
+import { normalizeSubject, type Analysis } from './analysis';
+import { ROLES, type ParsedGraph, type Role, type RoleBranches } from './models';
+import { VERDICT_LABEL } from './verdict';
+
+/** Les cherry-picks à faire sur une branche d'un projet. */
+export interface PickTarget {
+  path: string;
+  /** Chemin du projet depuis le dossier choisi (`.` si le dossier est lui-même le projet). */
+  dir: string;
+  role: Role;
+  branch: string;
+  /** Du plus ancien au plus récent. */
+  commits: PickCommit[];
+}
+
+export interface PickCommit {
+  id: string;
+  subject: string;
+  /** Précision issue de la comparaison de contenu. */
+  note?: string;
+  /** À vérifier à la main : non coché par défaut. */
+  unsure?: boolean;
+}
+
+export const pickKey = (t: PickTarget, id: string) => `${t.path}|${t.role}|${id}`;
+
+export function pickTargets(
+  path: string,
+  dir: string,
+  graph: ParsedGraph,
+  selection: RoleBranches,
+  analysis: Analysis,
+): PickTarget[] {
+  return ROLES.filter((role) => analysis.todo[role].length).map((role) => {
+    // Un même message présent sur plusieurs branches sources ne doit être appliqué qu'une fois.
+    // Quand le contenu est connu, deux commits ne sont des doublons que si leur diff est identique.
+    const verdicts = new Map(
+      analysis.sources.flatMap((s) =>
+        s.checks.flatMap((c) => c.targets.filter((t) => t.role === role).map((t) => [c.commit.id, t.verdict] as const)),
+      ),
+    );
+    const unique = new Map<string, PickCommit>();
+    for (const { id, subject } of analysis.todo[role]) {
+      const verdict = verdicts.get(id);
+      const key = verdict?.patch ?? normalizeSubject(subject);
+      if (unique.has(key)) continue;
+      const note = verdict && verdict.kind !== 'missing' ? VERDICT_LABEL[verdict.kind] : undefined;
+      unique.set(key, { id, subject, note, unsure: verdict?.kind === 'differs' });
+    }
+    // Une branche distante (`origin/x`) ne peut pas recevoir de commit : on vise la branche locale.
+    const remote = graph.branches.find((b) => b.name === selection[role])?.remote;
+    const branch = remote ? selection[role].replace(/^[^/]+\//, '') : selection[role];
+    return { path, dir, role, branch, commits: [...unique.values()] };
+  });
+}
+
+/** Protège une valeur pour bash : les noms et messages viennent des dépôts. */
+const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** Pousse une branche après confirmation dans le terminal. Jamais de push forcé. */
+const PUSH_FUNCTION = `push() {
+  local repo=$1 branch=$2 remote target range answer
+  echo
+  echo "=== Push $repo : $branch"
+  remote=$(git -C "$ROOT/$repo" config "branch.$branch.remote" || echo origin)
+  target=$(git -C "$ROOT/$repo" config "branch.$branch.merge" || echo "refs/heads/$branch")
+  if [ "$remote" = . ] || ! git -C "$ROOT/$repo" remote get-url "$remote" >/dev/null 2>&1; then
+    FAILED+=("$repo ($branch) : aucun dépôt distant, pas de push")
+    return
+  fi
+
+  # On relit le distant pour montrer exactement ce qui partirait.
+  if git -C "$ROOT/$repo" fetch -q "$remote" "$target"; then
+    range="FETCH_HEAD..refs/heads/$branch"
+    if ! git -C "$ROOT/$repo" merge-base --is-ancestor FETCH_HEAD "refs/heads/$branch"; then
+      FAILED+=("$repo ($branch) : en retard sur $remote, mettez la branche à jour avant de pousser")
+      return
+    fi
+  elif git -C "$ROOT/$repo" ls-remote --exit-code "$remote" "$target" >/dev/null 2>&1 || [ $? -ne 2 ]; then
+    FAILED+=("$repo ($branch) : $remote injoignable, pas de push")
+    return
+  else
+    echo "La branche n'existe pas encore sur $remote : elle sera créée."
+    range="refs/heads/$branch --not --remotes=$remote"
+  fi
+
+  echo "Commits qui seront poussés vers $remote (\${target#refs/heads/}) :"
+  git -C "$ROOT/$repo" --no-pager log --reverse --format='  %h %an : %s' $range
+  answer=
+  read -r -p "Pousser ? [o/N] " answer
+  case $answer in
+    o | O | oui) git -C "$ROOT/$repo" push "$remote" "refs/heads/$branch:$target" ||
+      FAILED+=("$repo ($branch) : push refusé") ;;
+    *) FAILED+=("$repo ($branch) : non poussé (pas de confirmation)") ;;
+  esac
+}
+`;
+
+const SCRIPT_HEADER = `#!/usr/bin/env bash
+# Généré par Release Orchestrator. À lancer depuis le dossier des projets.
+ROOT=$(pwd)
+FAILED=()
+`;
+
+const PICK_FUNCTION = `pick() {
+  local repo=$1 branch=$2 dir tmp= id before after
+  shift 2
+  echo
+  echo "=== $repo → $branch"
+  if ! git -C "$ROOT/$repo" show-ref --verify --quiet "refs/heads/$branch"; then
+    FAILED+=("$repo ($branch) : pas de branche locale de ce nom")
+    return
+  fi
+
+  # Branche déjà ouverte quelque part : on y travaille seulement si rien n'est en cours.
+  dir=$(git -C "$ROOT/$repo" worktree list --porcelain |
+    awk -v ref="branch refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0==ref{print w}')
+  if [ -n "$dir" ]; then
+    if [ -n "$(git -C "$dir" status --porcelain --untracked-files=no)" ] ||
+      git -C "$dir" rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null; then
+      FAILED+=("$repo ($branch) : modifications ou cherry-pick en cours dans $dir")
+      return
+    fi
+  else
+    tmp=$(mktemp -d)
+    if ! git -C "$ROOT/$repo" worktree add -q "$tmp/w" "$branch"; then
+      FAILED+=("$repo ($branch) : impossible d'ouvrir la branche")
+      rm -rf "$tmp"
+      return
+    fi
+    dir=$tmp/w
+  fi
+
+  before=$(git -C "$dir" rev-parse --short HEAD)
+  echo "Avant : $before"
+  for id in "$@"; do
+    if git -C "$dir" cherry-pick -x "$id"; then
+      continue
+    fi
+    git -C "$dir" cherry-pick --abort 2>/dev/null
+    FAILED+=("$repo ($branch) : $id à faire à la main (conflit ou commit vide)")
+  done
+
+  after=$(git -C "$dir" rev-parse --short HEAD)
+  if [ -n "$tmp" ]; then
+    git -C "$ROOT/$repo" worktree remove --force "$dir"
+    rm -rf "$tmp"
+  fi
+
+  if [ "$WITH_PUSH" = 1 ] && [ "$before" != "$after" ]; then
+    push "$repo" "$branch"
+  fi
+}
+`;
+
+const SCRIPT_FOOTER = `
+echo
+if [ \${#FAILED[@]} -eq 0 ]; then
+  echo "Terminé sans problème."
+else
+  echo "Terminé, avec des points à reprendre :"
+  printf ' - %s\\n' "\${FAILED[@]}"
+  exit 1
+fi
+`;
+
+export function buildScript(targets: PickTarget[], withPush: boolean): string {
+  const calls = targets.map((t) =>
+    [
+      ...t.commits.map((c) => `# ${c.id} ${c.subject.replace(/[\r\n]+/g, ' ')}`),
+      `pick ${quote(t.dir)} ${quote(t.branch)} ${t.commits.map((c) => quote(c.id)).join(' ')}`,
+    ].join('\n'),
+  );
+  const parts = [SCRIPT_HEADER, `WITH_PUSH=${withPush ? 1 : 0}\n`, PUSH_FUNCTION, PICK_FUNCTION];
+  return `${parts.join('\n')}\n${calls.join('\n\n')}\n${SCRIPT_FOOTER}`;
+}
+
+/** Script de push seul, pour les branches avancées depuis le navigateur. */
+export function buildPushScript(branches: { dir: string; branch: string }[]): string {
+  const calls = branches.map((b) => `push ${quote(b.dir)} ${quote(b.branch)}`);
+  return `${[SCRIPT_HEADER, PUSH_FUNCTION].join('\n')}\n${calls.join('\n')}\n${SCRIPT_FOOTER}`;
+}

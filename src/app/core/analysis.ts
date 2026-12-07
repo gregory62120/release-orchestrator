@@ -1,5 +1,6 @@
 import type { Commit, ParsedGraph, Role, RoleBranches } from './models';
 import { ROLES, ROLE_LABEL, ROLE_TARGETS } from './models';
+import { isReported, type Verdict } from './verdict';
 
 export interface TargetCheck {
   role: Role;
@@ -11,6 +12,10 @@ export interface TargetCheck {
   matchSubject?: string;
   /** true : le commit est directement un ancêtre de la branche cible (pas besoin de cherry-pick). */
   byAncestry: boolean;
+  /** Comparaison du contenu des fichiers, quand elle a été faite. */
+  verdict?: Verdict;
+  /** Tête de la branche cible. */
+  tip: string;
 }
 
 export interface CommitCheck {
@@ -143,7 +148,8 @@ class GraphIndex {
   private readonly cache = new Map<string, Set<string>>();
   private readonly position = new Map<string, number>();
 
-  ignored = 0;
+  /** Commits écartés par mot-clé, comptés une seule fois. */
+  readonly ignored = new Set<string>();
 
   constructor(
     readonly graph: ParsedGraph,
@@ -172,7 +178,7 @@ class GraphIndex {
     if (this.ignoredIds.has(c.id)) return true;
     const subject = c.subject.toLowerCase();
     const hit = this.keywords.some((k) => subject.includes(k));
-    if (hit) this.ignored++;
+    if (hit) this.ignored.add(c.id);
     return hit;
   }
 
@@ -205,6 +211,8 @@ class GraphIndex {
     return index;
   }
 }
+
+export const verdictKey = (commitId: string, targetTip: string) => `${commitId}>${targetTip}`;
 
 export function tipOf(graph: ParsedGraph, branch: string): string | undefined {
   return graph.branches.find((b) => b.name === branch)?.tip;
@@ -307,6 +315,8 @@ export function analyze(
   rootOverrides: Record<string, Role> = {},
   ignoreKeywords: string[] = [],
   ignoredIds: ReadonlySet<string> = new Set(),
+  /** Résultats de la comparaison de contenu, par clé `verdictKey`. */
+  verdicts?: ReadonlyMap<string, Verdict>,
 ): Analysis | undefined {
   // La branche de dev est obligatoire ; patch et TNR sont facultatives.
   const active = ROLES.filter((r) => selection[r]);
@@ -331,9 +341,18 @@ export function analyze(
   const check = (commit: Commit, targets: Role[]): CommitCheck => {
     const results: TargetCheck[] = targets.map((role) => {
       const branch = selection[role];
-      if (anc[role].has(commit.id)) return { role, branch, present: true, matchId: commit.id, matchSubject: commit.subject, byAncestry: true };
+      const tip = tips[role];
+      if (anc[role].has(commit.id)) return { role, branch, tip, present: true, matchId: commit.id, matchSubject: commit.subject, byAncestry: true };
       const match = subjects[role].get(normalizeSubject(commit.subject));
-      return { role, branch, present: !!match, matchId: match?.id, matchSubject: match?.subject, byAncestry: false };
+      // Le contenu, quand il est connu, prime sur le message.
+      const verdict = verdicts?.get(verdictKey(commit.id, tip));
+      if (!verdict) {
+        return { role, branch, tip, present: !!match, matchId: match?.id, matchSubject: match?.subject, byAncestry: false };
+      }
+      const present = isReported(verdict);
+      const found = present ? graph.byId.get(verdict.matchId ?? '') : undefined;
+      const matchSubject = present ? (found?.subject ?? commit.subject) : undefined;
+      return { role, branch, tip, present, matchId: found?.id, matchSubject, byAncestry: false, verdict };
     });
     return { commit, targets: results, missing: results.filter((t) => !t.present).map((t) => t.role) };
   };
@@ -443,7 +462,7 @@ export function analyze(
     sources,
     mergedFeatures,
     untaggedFeatures,
-    ignoredCount: ix.ignored,
+    ignoredCount: ix.ignored.size,
     totals: { checked, ok, missing: checked - ok },
     todo,
   };

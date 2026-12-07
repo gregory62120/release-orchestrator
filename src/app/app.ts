@@ -1,10 +1,17 @@
-import { Component, computed, ElementRef, signal, viewChild } from '@angular/core';
-import { analyze, suggestBranches } from './core/analysis';
+import { Component, computed, effect, ElementRef, signal, untracked, viewChild } from '@angular/core';
+import { analyze, suggestBranches, verdictKey } from './core/analysis';
+import type { Verdict } from './core/verdict';
+import { pickTargets, type PickTarget } from './core/cherry-plan';
+import type { Committer, PickResult } from './core/git-writer';
 import { exportReport, type ExportFormat } from './core/export-report';
+import { findRepositories, fromFileList, fromHandle, type DirEntry } from './core/folder-source';
 import { parseGitGraph } from './core/graph-parser';
 import { ROLES, ROLE_LABEL, type ParsedGraph, type Role, type RoleBranches } from './core/models';
 import { ROLE_CHIP } from './core/role-style';
+import { CherryPickPanel } from './ui/cherry-pick-panel';
 import { CommitMatrix } from './ui/commit-matrix';
+import { KeywordFilter, splitKeywords } from './ui/keyword-filter';
+import { ProjectsOverview, type ProjectSummary } from './ui/projects-overview';
 import { ReleasesTable } from './ui/releases-table';
 import { SourceReportView } from './ui/source-report';
 import { TodoPanel } from './ui/todo-panel';
@@ -19,6 +26,16 @@ const PLACEHOLDER = `*   1824a97 (HEAD -> develop) Merge feature/x
 
 const STORAGE_KEY = 'release-orchestrator.ignored-commits';
 
+const KEYWORDS_KEY = 'release-orchestrator.keywords';
+
+function loadKeywords(): string {
+  try {
+    return localStorage.getItem(KEYWORDS_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 function loadIgnored(): Set<string> {
   try {
     return new Set(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]'));
@@ -27,9 +44,43 @@ function loadIgnored(): Set<string> {
   }
 }
 
+/** Un graph chargé et les réglages qui lui sont propres. */
+interface Workspace {
+  graph: ParsedGraph;
+  selection: RoleBranches;
+  overrides: Record<string, Role>;
+}
+
+interface Project {
+  path: string;
+  dir: string;
+  gitDir?: DirEntry;
+  workspace?: Workspace;
+  error?: string;
+}
+
+type Mode = 'manual' | 'folder';
+
+function toWorkspace(graph: ParsedGraph): Workspace {
+  const s = suggestBranches(graph);
+  return { graph, selection: { tnr: s.tnr ?? '', patch: s.patch ?? '', dev: s.dev ?? '' }, overrides: {} };
+}
+
+function mergeResults(before: PickResult[], after: PickResult[]): PickResult[] {
+  const all = new Map(before.map((r) => [`${r.path}|${r.branch}`, r]));
+  for (const r of after) {
+    const old = all.get(`${r.path}|${r.branch}`);
+    // `previous` garde le tout premier point de départ, pour annuler l'ensemble.
+    all.set(`${r.path}|${r.branch}`, { ...r, applied: r.applied + (old?.applied ?? 0), previous: old?.previous ?? r.previous });
+  }
+  return [...all.values()];
+}
+
+const NO_SELECTION: RoleBranches = { tnr: '', patch: '', dev: '' };
+
 @Component({
   selector: 'app-root',
-  imports: [VersionsPanel, ReleasesTable, TodoPanel, SourceReportView, CommitMatrix, VersionMatrix],
+  imports: [VersionsPanel, ReleasesTable, TodoPanel, SourceReportView, CommitMatrix, VersionMatrix, ProjectsOverview, CherryPickPanel, KeywordFilter],
   templateUrl: './app.html',
 })
 export class App {
@@ -39,9 +90,102 @@ export class App {
   protected readonly placeholder = PLACEHOLDER;
 
   protected readonly raw = signal('');
-  protected readonly graph = signal<ParsedGraph | null>(null);
-  protected readonly selection = signal<RoleBranches>({ tnr: '', patch: '', dev: '' });
-  protected readonly overrides = signal<Record<string, Role>>({});
+  protected readonly mode = signal<Mode>('manual');
+  protected readonly modes: { id: Mode; label: string }[] = [
+    { id: 'manual', label: 'Manuel (coller un git graph)' },
+    { id: 'folder', label: 'Dossier de projets' },
+  ];
+  private readonly manual = signal<Workspace | undefined>(undefined);
+  protected readonly projects = signal<Project[]>([]);
+  protected readonly activePath = signal<string | undefined>(undefined);
+  protected readonly folderName = signal('');
+  /** Message d'avancement pendant la lecture du dossier. */
+  protected readonly loading = signal('');
+  protected readonly folderError = signal('');
+  /** Chrome et Edge lisent le dossier à la demande ; les autres passent par un champ de fichiers. */
+  protected readonly canPickDirectory = 'showDirectoryPicker' in window;
+
+  /** Dossier choisi via Chrome / Edge : seul cas où l'on peut écrire. */
+  protected readonly rootHandle = signal<FileSystemDirectoryHandle | undefined>(undefined);
+  protected readonly applying = signal(false);
+  protected readonly pickResults = signal<PickResult[]>([]);
+
+  /** Comparaison du contenu des fichiers (mode dossier uniquement). */
+  protected readonly deep = signal(true);
+  /** Résultats par projet puis par `verdictKey` ; `null` : comparaison impossible. */
+  private readonly verdicts = signal<Record<string, Map<string, Verdict | null>>>({});
+  protected readonly comparing = signal('');
+  private comparingNow = false;
+
+  private verdictsOf(path: string | undefined): Map<string, Verdict> | undefined {
+    if (!this.deep() || this.mode() !== 'folder' || !path) return undefined;
+    const known = this.verdicts()[path];
+    return known && new Map([...known].filter((e): e is [string, Verdict] => !!e[1]));
+  }
+
+  /** Couples (commit, tête de cible) restant à comparer. */
+  private readonly jobs = computed(() => {
+    if (!this.deep() || this.loading()) return [];
+    return this.projects().flatMap(({ path, gitDir, workspace }) => {
+      if (!gitDir || !workspace) return [];
+      const { graph, selection, overrides } = workspace;
+      const analysis = analyze(graph, selection, overrides, this.keywords(), this.ignoredIds());
+      const known = this.verdicts()[path];
+      const jobs = new Map<string, { path: string; gitDir: DirEntry; graph: ParsedGraph; key: string; id: string; tip: string; match?: string }>();
+      for (const check of analysis?.sources.flatMap((s) => s.checks) ?? []) {
+        for (const t of check.targets) {
+          const key = verdictKey(check.commit.id, t.tip);
+          if (t.byAncestry || known?.has(key)) continue;
+          // Sans résultat connu, `matchId` est le commit de même message.
+          jobs.set(key, { path, gitDir, graph, key, id: check.commit.id, tip: t.tip, match: t.matchId });
+        }
+      }
+      return [...jobs.values()];
+    });
+  });
+
+  constructor() {
+    effect(() => {
+      if (this.jobs().length) untracked(() => this.compare());
+    });
+  }
+
+  private async compare() {
+    if (this.comparingNow) return;
+    this.comparingNow = true;
+    try {
+      const { contentChecker } = await import('./core/content-check');
+      const checkers = new Map<DirEntry, ReturnType<typeof contentChecker>>();
+      for (let jobs = this.jobs(); jobs.length; jobs = this.jobs()) {
+        const { path, gitDir, graph, key, id, tip, match } = jobs[0];
+        this.comparing.set(`Comparaison du contenu : ${path} (${jobs.length} restant(s))…`);
+        let checker = checkers.get(gitDir);
+        if (!checker) checkers.set(gitDir, (checker = contentChecker(gitDir, graph)));
+        let verdict: Verdict | null = null;
+        try {
+          verdict = await checker(id, tip, match);
+        } catch (e) {
+          this.folderError.set(`${path} : contenu de ${id} illisible (${(e as Error).message}). Résultat basé sur le message.`);
+        }
+        this.verdicts.update((all) => ({ ...all, [path]: new Map(all[path]).set(key, verdict) }));
+        // Laisse l'affichage se rafraîchir.
+        await new Promise((resolve) => setTimeout(resolve));
+      }
+    } finally {
+      this.comparing.set('');
+      this.comparingNow = false;
+    }
+  }
+
+  private readonly current = computed(() =>
+    this.mode() === 'manual'
+      ? this.manual()
+      : this.projects().find((p) => p.path === this.activePath())?.workspace,
+  );
+  protected readonly graph = computed(() => this.current()?.graph ?? null);
+  protected readonly selection = computed(() => this.current()?.selection ?? NO_SELECTION);
+  private readonly overrides = computed(() => this.current()?.overrides ?? {});
+  protected readonly projectName = computed(() => (this.mode() === 'folder' ? this.activePath() : undefined));
   protected readonly onlyMissing = signal(true);
   private readonly report = viewChild<ElementRef<HTMLElement>>('report');
   protected readonly exporting = signal(false);
@@ -51,18 +195,13 @@ export class App {
     { id: 'png', label: 'Image PNG' },
     { id: 'jpeg', label: 'Image JPEG' },
   ];
-  protected readonly ignoreText = signal('');
+  protected readonly ignoreText = signal(loadKeywords());
   protected readonly ignoredIds = signal<Set<string>>(loadIgnored());
   protected readonly ignoredCommits = computed(() => {
     const g = this.graph();
     return g ? [...this.ignoredIds()].map((id) => g.byId.get(id)).filter((c) => !!c) : [];
   });
-  protected readonly keywords = computed(() =>
-    this.ignoreText()
-      .split(/[,;\n]/)
-      .map((k) => k.trim())
-      .filter(Boolean),
-  );
+  protected readonly keywords = computed(() => splitKeywords(this.ignoreText()));
 
   private readonly chosen = computed(() => ROLES.map((r) => this.selection()[r]).filter(Boolean));
 
@@ -74,23 +213,149 @@ export class App {
 
   protected readonly analysis = computed(() => {
     const g = this.graph();
-    return g && this.ready() ? analyze(g, this.selection(), this.overrides(), this.keywords(), this.ignoredIds()) : undefined;
+    return g && this.ready()
+      ? analyze(g, this.selection(), this.overrides(), this.keywords(), this.ignoredIds(), this.verdictsOf(this.activePath()))
+      : undefined;
   });
 
-  protected readonly incomplete = computed(
-    () => this.analysis()?.sources.filter((s) => s.checks.some((c) => c.missing.length)).length ?? 0,
+  protected readonly summaries = computed<ProjectSummary[]>(() =>
+    this.projects().map(({ path, workspace, error }) => {
+      if (!workspace) return { path, error, warnings: 0 };
+      const { graph, selection, overrides } = workspace;
+      return {
+        path,
+        analysis: analyze(graph, selection, overrides, this.keywords(), this.ignoredIds(), this.verdictsOf(path)),
+        branches: ROLES.slice()
+          .reverse()
+          .filter((r) => selection[r])
+          .map((r) => `${ROLE_LABEL[r]} : ${selection[r]}`)
+          .join(' · '),
+        warnings: graph.warnings.length,
+      };
+    }),
   );
 
+  protected readonly pickList = computed(() => {
+    // Pas de proposition tant que la lecture est en cours.
+    if (this.loading() || this.comparing() || this.jobs().length) return [];
+    const summaries = this.summaries();
+    return this.projects().flatMap(({ path, dir, workspace }, i) => {
+      const analysis = summaries[i].analysis;
+      return workspace && analysis ? pickTargets(path, dir, workspace.graph, workspace.selection, analysis) : [];
+    });
+  });
+
+  protected async applyPicks({ targets, committer }: { targets: PickTarget[]; committer: Committer }) {
+    const root = this.rootHandle();
+    if (!root || this.applying()) return;
+    this.applying.set(true);
+    this.folderError.set('');
+    try {
+      const handle = root as unknown as { requestPermission(o: { mode: 'readwrite' }): Promise<PermissionState> };
+      if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') {
+        this.folderError.set("Autorisation d'écriture refusée : rien n'a été modifié.");
+        return;
+      }
+      const { applyPicks } = await import('./core/git-writer');
+      const results = await applyPicks(root, targets, committer);
+      // Les branches avancées précédemment restent proposées au push.
+      this.pickResults.update((before) => mergeResults(before, results));
+      // Relecture pour vérifier le résultat, en gardant les réglages de chaque projet.
+      await this.loadFolder(fromHandle(root), true);
+    } catch (e) {
+      this.folderError.set(`Application impossible : ${(e as Error).message}`);
+    } finally {
+      this.applying.set(false);
+    }
+  }
+
+  protected setKeywords(text: string) {
+    this.ignoreText.set(text);
+    try {
+      localStorage.setItem(KEYWORDS_KEY, text);
+    } catch {
+      // stockage indisponible : les mots-clés ne valent que pour cette session
+    }
+  }
+
   protected parse() {
-    const g = parseGitGraph(this.raw());
-    this.graph.set(g);
-    this.overrides.set({});
-    const s = suggestBranches(g);
-    this.selection.set({ tnr: s.tnr ?? '', patch: s.patch ?? '', dev: s.dev ?? '' });
+    this.manual.set(toWorkspace(parseGitGraph(this.raw())));
+  }
+
+  protected async pickDirectory() {
+    const picker = window as unknown as { showDirectoryPicker(): Promise<FileSystemDirectoryHandle> };
+    try {
+      const handle = await picker.showDirectoryPicker();
+      this.rootHandle.set(handle);
+      await this.loadFolder(fromHandle(handle));
+    } catch (e) {
+      // Fermeture de la fenêtre de choix : rien à signaler.
+      if ((e as Error).name !== 'AbortError') this.folderError.set(`Lecture impossible : ${(e as Error).message}`);
+    }
+  }
+
+  protected async pickFiles(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const root = fromFileList(input.files ?? []);
+    input.value = '';
+    if (root) await this.loadFolder(root);
+  }
+
+  private async loadFolder(root: DirEntry, reload = false) {
+    const previous = new Map(reload ? this.projects().map((p) => [p.path, p.workspace]) : []);
+    const active = reload ? this.activePath() : undefined;
+    if (!reload) {
+      this.pickResults.set([]);
+      this.verdicts.set({});
+    }
+    this.folderError.set('');
+    this.projects.set([]);
+    this.activePath.set(undefined);
+    this.folderName.set(root.name);
+    this.loading.set('Recherche des projets git…');
+    try {
+      const repositories = await findRepositories(root);
+      if (!repositories.length) this.folderError.set('Aucun projet git trouvé dans ce dossier.');
+
+      // Chargé à la demande : le mode manuel n'a pas besoin de la lecture des dépôts.
+      const { loadGraph } = await import('./core/git-loader');
+      for (const [i, { path, dir, gitDir }] of repositories.entries()) {
+        this.loading.set(`Lecture de ${path} (${i + 1}/${repositories.length})…`);
+        let project: Project;
+        try {
+          if (gitDir) {
+            const graph = await loadGraph(gitDir);
+            const kept = previous.get(path);
+            const workspace = kept ? { ...kept, graph } : toWorkspace(graph);
+            project = { path, dir, gitDir, workspace };
+          } else {
+            project = { path, dir, error: 'Worktree ou sous-module : dépôt situé ailleurs, non lisible' };
+          }
+        } catch (e) {
+          project = { path, dir, error: `Dépôt illisible : ${(e as Error).message}` };
+        }
+        this.projects.update((all) => [...all, project]);
+      }
+      this.activePath.set(active ?? this.projects().find((p) => p.workspace)?.path);
+    } catch (e) {
+      this.folderError.set(`Lecture impossible : ${(e as Error).message}`);
+    } finally {
+      this.loading.set('');
+    }
+  }
+
+  private updateWorkspace(change: (w: Workspace) => Workspace) {
+    if (this.mode() === 'manual') {
+      this.manual.update((w) => w && change(w));
+    } else {
+      this.projects.update((all) =>
+        all.map((p) => (p.path === this.activePath() && p.workspace ? { ...p, workspace: change(p.workspace) } : p)),
+      );
+    }
   }
 
   protected pick(role: Role, name: string) {
-    this.selection.update((s) => ({ ...s, [role]: name }));
+    this.updateWorkspace((w) => ({ ...w, selection: { ...w.selection, [role]: name } }));
   }
 
   protected async export(format: ExportFormat) {
@@ -98,7 +363,9 @@ export class App {
     if (!el) return;
     this.exporting.set(true);
     try {
-      await exportReport(el, format, `rapport-release-${new Date().toISOString().slice(0, 10)}`);
+      const project = this.projectName()?.replace(/\//g, '-');
+      const name = ['rapport-release', project, new Date().toISOString().slice(0, 10)].filter(Boolean).join('-');
+      await exportReport(el, format, name);
     } catch (e) {
       alert(`Export impossible : ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -126,7 +393,7 @@ export class App {
   }
 
   protected setRoot(branch: string, role: Role) {
-    this.overrides.update((o) => ({ ...o, [branch]: role }));
+    this.updateWorkspace((w) => ({ ...w, overrides: { ...w.overrides, [branch]: role } }));
   }
 
   protected async loadFile(event: Event) {
