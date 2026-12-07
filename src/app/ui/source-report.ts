@@ -2,6 +2,7 @@ import { Component, computed, input, output } from '@angular/core';
 import { ROLES, ROLE_LABEL, type Role } from '../core/models';
 import { ROLE_CHIP } from '../core/role-style';
 import type { SourceReport } from '../core/analysis';
+import { FILE_STATE_LABEL, VERDICT_LABEL } from '../core/verdict';
 import { CopyButton } from './copy-button';
 
 @Component({
@@ -59,16 +60,33 @@ import { CopyButton } from './copy-button';
                 <td class="px-5 py-2 font-mono text-xs text-slate-500">{{ c.commit.id }}</td>
                 <td class="max-w-md px-3 py-2 text-slate-800">{{ c.commit.subject }}</td>
                 @for (t of c.targets; track t.role) {
-                  <td class="whitespace-nowrap px-3 py-2">
+                  <td class="px-3 py-2 align-top">
                     @if (t.present) {
                       <span class="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2 py-0.5 text-xs text-emerald-700 ring-1 ring-emerald-200">
                         ✓
                         <span class="font-mono">{{ t.byAncestry ? 'dans la branche' : t.matchId }}</span>
+                        @if (t.verdict; as v) {
+                          <span>{{ verdictLabel[v.kind] }}</span>
+                        }
                       </span>
                     } @else {
                       <span class="inline-flex items-center rounded-md bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700 ring-1 ring-rose-200">
-                        ✗ Manquant
+                        {{ t.verdict?.kind === 'differs' ? '⚠' : '✗' }}
+                        {{ t.verdict ? verdictLabel[t.verdict.kind] : 'Manquant' }}
                       </span>
+                      @if (t.verdict; as v) {
+                        <details class="mt-1 text-xs">
+                          <summary class="cursor-pointer text-slate-600">{{ v.files.length }} fichier(s)</summary>
+                          @for (f of v.files; track f.path) {
+                            <p class="mt-1 break-all">
+                              <code>{{ f.path }}</code> : {{ stateLabel[f.state] }}
+                            </p>
+                            @if (f.lines.length) {
+                              <pre class="max-h-48 max-w-md overflow-auto rounded bg-slate-900 p-2 text-slate-100">{{ f.lines.join('\n') }}</pre>
+                            }
+                          }
+                        </details>
+                      }
                     }
                   </td>
                 }
@@ -101,6 +119,8 @@ export class SourceReportView {
 
   protected readonly label = ROLE_LABEL;
   protected readonly chip = ROLE_CHIP;
+  protected readonly verdictLabel = VERDICT_LABEL;
+  protected readonly stateLabel = FILE_STATE_LABEL;
 
   protected readonly missingCount = computed(() => this.report().checks.filter((c) => c.missing.length).length);
   protected readonly rows = computed(() => {

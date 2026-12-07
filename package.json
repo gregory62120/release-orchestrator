@@ -5,6 +5,7 @@
     "ng": "ng",
     "start": "ng serve",
     "build": "ng build",
+    "build:pages": "node scripts/build-pages.mjs",
     "watch": "ng build --watch --configuration development",
     "test": "ng test"
   },
@@ -17,8 +18,11 @@
     "@angular/forms": "^22.2.0",
     "@angular/platform-browser": "^22.2.0",
     "@angular/router": "^22.2.0",
+    "buffer": "^6.0.3",
     "html-to-image": "^1.11.13",
+    "isomorphic-git": "^1.45.3",
     "jspdf": "^4.2.1",
+    "node-diff3": "^4.0.0",
     "rxjs": "~7.8.0",
     "tslib": "^2.3.0"
   },
