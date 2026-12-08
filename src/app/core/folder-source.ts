@@ -70,7 +70,7 @@ export interface Repository {
   gitDir?: DirEntry;
 }
 
-const MAX_DEPTH = 3;
+const MAX_DEPTH = 5;
 const SKIPPED = new Set(['node_modules', 'dist', 'build', 'target', 'vendor']);
 
 /** Cherche les projets git sous `root` (on ne descend pas à l'intérieur d'un projet trouvé). */

@@ -15,7 +15,7 @@ différent (à vérifier, non coché), report partiel, revert et conflit possibl
 ## Deux modes
 
 - **Manuel** : coller la sortie de `git log --graph --oneline --all --decorate`.
-- **Dossier de projets** : choisir un dossier ; chaque projet git trouvé (jusqu'à 3 niveaux) est lu directement dans
+- **Dossier de projets** : choisir un dossier ; chaque projet git trouvé (jusqu'à 5 niveaux) est lu directement dans
   le navigateur et analysé. Rien n'est envoyé, et aucun `git fetch` n'est fait. Chrome et Edge lisent les
   fichiers à la demande ; Firefox et Safari listent tout le dossier, ce qui est plus lent. Les worktrees et
   sous-modules (`.git` sous forme de fichier) ne sont pas lus.
