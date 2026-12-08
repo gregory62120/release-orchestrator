@@ -36,6 +36,17 @@ function loadKeywords(): string {
   }
 }
 
+const EXCLUDED_KEY = 'release-orchestrator.excluded-projects';
+
+/** Projets écartés, mémorisés sous la forme `dossier/projet`. */
+function loadExcluded(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(EXCLUDED_KEY) ?? '[]'));
+  } catch {
+    return new Set();
+  }
+}
+
 function loadIgnored(): Set<string> {
   try {
     return new Set(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]'));
@@ -127,7 +138,8 @@ export class App {
   private readonly jobs = computed(() => {
     if (!this.deep() || this.loading()) return [];
     return this.projects().flatMap(({ path, gitDir, workspace }) => {
-      if (!gitDir || !workspace) return [];
+      // Un projet écarté n'est comparé que si son rapport est affiché.
+      if (!gitDir || !workspace || (this.isExcluded(path) && path !== this.activePath())) return [];
       const { graph, selection, overrides } = workspace;
       const analysis = analyze(graph, selection, overrides, this.keywords(), this.ignoredIds());
       const known = this.verdicts()[path];
@@ -174,6 +186,27 @@ export class App {
     } finally {
       this.comparing.set('');
       this.comparingNow = false;
+    }
+  }
+
+  private readonly excludedProjects = signal(loadExcluded());
+
+  private isExcluded(path: string) {
+    return this.excludedProjects().has(`${this.folderName()}/${path}`);
+  }
+
+  protected includeProjects({ paths, included }: { paths: string[]; included: boolean }) {
+    const next = new Set(this.excludedProjects());
+    for (const path of paths) {
+      const key = `${this.folderName()}/${path}`;
+      if (included) next.delete(key);
+      else next.add(key);
+    }
+    this.excludedProjects.set(next);
+    try {
+      localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...next]));
+    } catch {
+      // stockage indisponible : le choix ne vaut que pour cette session
     }
   }
 
@@ -224,6 +257,7 @@ export class App {
       const { graph, selection, overrides } = workspace;
       return {
         path,
+        excluded: this.isExcluded(path),
         analysis: analyze(graph, selection, overrides, this.keywords(), this.ignoredIds(), this.verdictsOf(path)),
         branches: ROLES.slice()
           .reverse()
@@ -241,7 +275,7 @@ export class App {
     const summaries = this.summaries();
     return this.projects().flatMap(({ path, dir, workspace }, i) => {
       const analysis = summaries[i].analysis;
-      return workspace && analysis ? pickTargets(path, dir, workspace.graph, workspace.selection, analysis) : [];
+      return workspace && analysis && !summaries[i].excluded ? pickTargets(path, dir, workspace.graph, workspace.selection, analysis) : [];
     });
   });
 

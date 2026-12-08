@@ -127,6 +127,7 @@
           [projects]="summaries()"
           [active]="activePath()"
           (open)="activePath.set($event)"
+          (include)="includeProjects($event)"
         />
       }
 

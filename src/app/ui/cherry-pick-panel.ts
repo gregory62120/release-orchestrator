@@ -117,6 +117,17 @@ function loadCommitter(): { name: string; email: string } {
         }
 
         @if (!confirming()) {
+          @if (targets().length) {
+            <div class="flex flex-wrap items-center gap-3 text-xs">
+              <span class="text-slate-500">{{ count() }} / {{ total() }} commit(s) sélectionné(s)</span>
+              <button type="button" class="cursor-pointer text-indigo-700 underline" (click)="setAll(targets(), true)">
+                Tout sélectionner
+              </button>
+              <button type="button" class="cursor-pointer text-indigo-700 underline" (click)="setAll(targets(), false)">
+                Tout désélectionner
+              </button>
+            </div>
+          }
           @for (t of targets(); track t.path + t.role) {
             <fieldset>
               <legend class="flex items-center gap-2 text-sm">
@@ -125,6 +136,12 @@ function loadCommitter(): { name: string; email: string } {
                   → {{ label[t.role] }}
                 </span>
                 <code class="text-xs text-slate-500">{{ t.branch }}</code>
+                <button type="button" class="cursor-pointer text-xs text-indigo-700 underline" (click)="setAll([t], true)">
+                  Tout
+                </button>
+                <button type="button" class="cursor-pointer text-xs text-indigo-700 underline" (click)="setAll([t], false)">
+                  Aucun
+                </button>
               </legend>
               @for (c of t.commits; track c.id) {
                 <label class="mt-1 flex cursor-pointer items-center gap-2 pl-2 text-sm text-slate-700">
@@ -160,7 +177,12 @@ function loadCommitter(): { name: string; email: string } {
               <p class="mt-2 font-mono text-xs font-semibold">{{ t.path }} → {{ t.branch }}</p>
               <ol class="list-decimal pl-6 text-xs">
                 @for (c of t.commits; track c.id) {
-                  <li>{{ c.id }} {{ c.subject }}</li>
+                  <li>
+                    {{ c.id }} {{ c.subject }}
+                    @if (c.note) {
+                      <strong>· {{ c.note }}</strong>
+                    }
+                  </li>
                 }
               </ol>
             }
@@ -275,6 +297,22 @@ export class CherryPickPanel {
   );
   protected isChosen(t: PickTarget, c: PickCommit) {
     return !!c.unsure === this.toggled().has(pickKey(t, c.id));
+  }
+
+  protected readonly total = computed(() => this.targets().reduce((n, t) => n + t.commits.length, 0));
+
+  protected setAll(targets: PickTarget[], chosen: boolean) {
+    this.toggled.update((set) => {
+      const next = new Set(set);
+      for (const t of targets) {
+        for (const c of t.commits) {
+          // La case est inversée quand l'état voulu diffère du choix par défaut.
+          if (chosen === !!c.unsure) next.add(pickKey(t, c.id));
+          else next.delete(pickKey(t, c.id));
+        }
+      }
+      return next;
+    });
   }
 
   protected readonly count = computed(() => this.chosen().reduce((n, t) => n + t.commits.length, 0));
