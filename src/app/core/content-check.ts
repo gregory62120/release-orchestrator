@@ -1,9 +1,10 @@
 import { Buffer } from 'buffer';
 import git from 'isomorphic-git';
-import { diff3Merge, diffIndices } from 'node-diff3';
+import { diffIndices } from 'node-diff3';
 import type { DirEntry } from './folder-source';
 import { readOnlyFs } from './git-loader';
 import type { ParsedGraph } from './models';
+import { merge } from './pom';
 import type { FileDiff, FileState, Verdict } from './verdict';
 
 (globalThis as { Buffer?: unknown }).Buffer ??= Buffer;
@@ -134,13 +135,10 @@ export function contentChecker(gitDir: DirEntry, graph: ParsedGraph) {
     if (!before || !after || !target) return 'conflict';
     const [base, theirs, ours] = [await lines(before), await lines(after), await lines(target)];
     if (!base || !theirs || !ours) return 'conflict';
-    const merged: string[] = [];
-    for (const region of diff3Merge(ours, base, theirs, { excludeFalseConflicts: true })) {
-      if (!region.ok) return 'conflict';
-      merged.push(...region.ok);
-    }
+    const merged = merge(change.path, base.join(''), ours.join(''), theirs.join(''));
+    if (merged.conflict) return 'conflict';
     // La fusion ne change rien à la cible : la modification y est déjà.
-    return merged.join('') === ours.join('') ? 'present' : 'absent';
+    return merged.text === ours.join('') ? 'present' : 'absent';
   };
 
   const preview = async ({ before, after }: Change): Promise<string[]> => {

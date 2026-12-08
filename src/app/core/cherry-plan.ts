@@ -102,6 +102,70 @@ ROOT=$(pwd)
 FAILED=()
 `;
 
+/**
+ * Même règle que `pom.ts`, pour bash : quand seuls des `pom.xml` sont en conflit et que la cible a sa propre
+ * version du projet ou du parent, elle la garde. Sinon le conflit reste à faire à la main.
+ */
+const POM_FUNCTIONS = String.raw`# Lit (mode=get) ou remplace (mode=set) le texte de l'élément désigné par want dans un pom.
+pom_version() {
+  awk -v mode="$1" -v want="$2" -v value="$3" '
+    { s = s $0 "\n" }
+    END {
+      n = length(s); i = 1; depth = 0; start = 0
+      while (i <= n) {
+        rest = substr(s, i); lt = index(rest, "<")
+        if (!lt) break
+        i += lt - 1; rest = substr(s, i)
+        if (substr(rest, 1, 4) == "<!--") { e = index(rest, "-->"); if (!e) break; i += e + 2; continue }
+        gt = index(rest, ">"); if (!gt) break
+        tag = substr(rest, 2, gt - 2); first = substr(tag, 1, 1)
+        if (first == "/") {
+          if (start && path == want) {
+            if (mode == "get") printf "%s", substr(s, start, i - start)
+            else printf "%s%s%s", substr(s, 1, start - 1), value, substr(s, i)
+            found = 1; exit
+          }
+          depth--; sub("/?[^/]*$", "", path)
+        } else if (first != "?" && first != "!" && substr(tag, length(tag)) != "/") {
+          name = tag; sub("[ \t\r\n].*", "", name)
+          path = depth ? path "/" name : name; depth++
+          if (path == want) start = i + gt
+        }
+        i += gt
+      }
+      if (!found && mode == "set") printf "%s", s
+    }' "$4"
+}
+
+# Résout le cherry-pick en cours dans $1. Échoue sans rien valider si un conflit ne relève pas des versions.
+resolve_pom() {
+  local dir=$1 id=$2 files file tmp slot base ours theirs notes=
+  files=$(git -C "$dir" -c core.quotepath=off diff --name-only --diff-filter=U)
+  [ -n "$files" ] || return 1
+  tmp=$(mktemp -d)
+  while IFS= read -r file; do
+    case $file in pom.xml | */pom.xml) ;; *) rm -rf "$tmp"; return 1 ;; esac
+    git -C "$dir" show ":1:$file" >"$tmp/base" 2>/dev/null &&
+      git -C "$dir" show ":2:$file" >"$tmp/ours" 2>/dev/null &&
+      git -C "$dir" show ":3:$file" >"$tmp/theirs" 2>/dev/null || { rm -rf "$tmp"; return 1; }
+    for slot in project/parent/version project/version; do
+      base=$(pom_version get "$slot" "" "$tmp/base")
+      ours=$(pom_version get "$slot" "" "$tmp/ours")
+      theirs=$(pom_version get "$slot" "" "$tmp/theirs")
+      [ -n "$base" ] && [ -n "$ours" ] && [ -n "$theirs" ] && [ "$base" != "$ours" ] || continue
+      pom_version set "$slot" "$ours" "$tmp/base" >"$tmp/new" && mv "$tmp/new" "$tmp/base"
+      pom_version set "$slot" "$ours" "$tmp/theirs" >"$tmp/new" && mv "$tmp/new" "$tmp/theirs"
+      [ "$theirs" = "$ours" ] || notes="$notes  $id $file ($slot) : $ours conservée, le commit avait $theirs\n"
+    done
+    git merge-file -q -p "$tmp/ours" "$tmp/base" "$tmp/theirs" >"$tmp/merged" || { rm -rf "$tmp"; return 1; }
+    cp "$tmp/merged" "$dir/$file" && git -C "$dir" add -- "$file" || { rm -rf "$tmp"; return 1; }
+  done <<<"$files"
+  rm -rf "$tmp"
+  GIT_EDITOR=true git -C "$dir" cherry-pick --continue || return 1
+  printf 'Version de pom résolue automatiquement :\n%b' "$notes"
+}
+`;
+
 const PICK_FUNCTION = `pick() {
   local repo=$1 branch=$2 dir tmp= id before after
   shift 2
@@ -135,6 +199,9 @@ const PICK_FUNCTION = `pick() {
   echo "Avant : $before"
   for id in "$@"; do
     if git -C "$dir" cherry-pick -x "$id"; then
+      continue
+    fi
+    if resolve_pom "$dir" "$id"; then
       continue
     fi
     git -C "$dir" cherry-pick --abort 2>/dev/null
@@ -171,7 +238,7 @@ export function buildScript(targets: PickTarget[], withPush: boolean): string {
       `pick ${quote(t.dir)} ${quote(t.branch)} ${t.commits.map((c) => quote(c.id)).join(' ')}`,
     ].join('\n'),
   );
-  const parts = [SCRIPT_HEADER, `WITH_PUSH=${withPush ? 1 : 0}\n`, PUSH_FUNCTION, PICK_FUNCTION];
+  const parts = [SCRIPT_HEADER, `WITH_PUSH=${withPush ? 1 : 0}\n`, PUSH_FUNCTION, POM_FUNCTIONS, PICK_FUNCTION];
   return `${parts.join('\n')}\n${calls.join('\n\n')}\n${SCRIPT_FOOTER}`;
 }
 

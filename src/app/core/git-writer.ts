@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import git from 'isomorphic-git';
 import type { PickTarget } from './cherry-plan';
+import { merge } from './pom';
 
 (globalThis as { Buffer?: unknown }).Buffer ??= Buffer;
 
@@ -17,6 +18,8 @@ export interface PickResult {
   /** Position de la branche avant écriture, pour pouvoir revenir en arrière. */
   previous?: string;
   problems: string[];
+  /** Conflits de version de pom résolus automatiquement, à relire. */
+  resolved: string[];
 }
 
 const fail = (code: string, path: string) => Object.assign(new Error(`${code}: ${path}`), { code });
@@ -167,7 +170,7 @@ async function applyTarget(
   committer: Committer,
 ): Promise<PickResult> {
   const { path, dir, branch } = target;
-  const result: PickResult = { path, dir, branch, applied: 0, problems: [] };
+  const result: PickResult = { path, dir, branch, applied: 0, problems: [], resolved: [] };
   const gitDir = await repositoryDir(root, target.dir);
 
   if (await isCheckedOut(gitDir, branch)) {
@@ -190,7 +193,18 @@ async function applyTarget(
   for (const { id, subject } of target.commits) {
     try {
       const oid = await git.expandOid({ ...repo, oid: id });
-      const picked = await git.cherryPick({ ...repo, oid, committer, noUpdateBranch: true });
+      const kept: string[] = [];
+      const picked = await git.cherryPick({
+        ...repo,
+        oid,
+        committer,
+        noUpdateBranch: true,
+        mergeDriver: ({ contents: [base, ours, theirs], path: file }) => {
+          const merged = merge(file, base, ours, theirs);
+          kept.push(...merged.kept);
+          return { cleanMerge: !merged.conflict, mergedText: merged.text };
+        },
+      });
       const { commit } = await git.readCommit({ ...repo, oid: picked });
       if (commit.tree === (await git.readCommit({ ...repo, oid: tip })).commit.tree) {
         result.problems.push(`${id} ${subject} : vide, les changements sont déjà présents.`);
@@ -201,6 +215,7 @@ async function applyTarget(
       delete commit.gpgsig;
       tip = await git.writeCommit({ ...repo, commit: { ...commit, message } });
       result.applied++;
+      result.resolved.push(...kept.map((k) => `${id} pom.xml : ${k}`));
     } catch (e) {
       const conflict = (e as { code?: string }).code === 'MergeConflictError';
       result.problems.push(`${id} ${subject} : ${conflict ? 'conflit, à faire à la main' : (e as Error).message}`);
@@ -211,6 +226,7 @@ async function applyTarget(
     // La branche a pu bouger entre-temps (commit fait dans un terminal).
     if ((await git.resolveRef({ ...repo, ref })) !== start || (await isCheckedOut(gitDir, branch))) {
       result.applied = 0;
+      result.resolved = [];
       result.problems.push('La branche a changé pendant le traitement : rien n’a été écrit.');
       return result;
     }
@@ -230,7 +246,7 @@ export async function applyPicks(
     try {
       results.push(await applyTarget(root, target, committer));
     } catch (e) {
-      results.push({ path: target.path, dir: target.dir, branch: target.branch, applied: 0, problems: [(e as Error).message] });
+      results.push({ path: target.path, dir: target.dir, branch: target.branch, applied: 0, problems: [(e as Error).message], resolved: [] });
     }
   }
   return results;
