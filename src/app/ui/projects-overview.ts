@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, computed, input, output } from '@angular/core';
 import type { Analysis } from '../core/analysis';
 import { ROLE_LABEL, type Role } from '../core/models';
 import { CopyButton } from './copy-button';
@@ -11,6 +11,8 @@ export interface ProjectSummary {
   analysis?: Analysis;
   branches?: string;
   warnings: number;
+  /** Écarté par l'utilisateur : ni comparé, ni proposé au cherry-pick. */
+  excluded?: boolean;
 }
 
 /** Colonnes de la synthèse : seules patch et dev reçoivent des cherry-picks. */
@@ -24,7 +26,13 @@ const TARGETS: Role[] = ['dev', 'patch'];
     <section class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
       <header class="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3">
         <h3 class="text-sm font-semibold text-slate-900">Synthèse des projets</h3>
-        <span class="text-xs text-slate-500">{{ projects().length }} projet(s)</span>
+        <span class="text-xs text-slate-500">{{ included() }} / {{ selectable().length }} projet(s) pris en compte</span>
+        <button type="button" class="cursor-pointer text-xs text-indigo-700 underline" (click)="select(true)">
+          Tout sélectionner
+        </button>
+        <button type="button" class="cursor-pointer text-xs text-indigo-700 underline" (click)="select(false)">
+          Tout désélectionner
+        </button>
         <span class="ml-auto"><app-copy-button [table]="t" /></span>
       </header>
       <div class="overflow-x-auto">
@@ -42,7 +50,15 @@ const TARGETS: Role[] = ['dev', 'patch'];
           <tbody class="divide-y divide-slate-100">
             @for (p of projects(); track p.path) {
               <tr [class]="p.path === active() ? 'bg-indigo-50' : ''">
-                <td class="px-5 py-2">
+                <td class="whitespace-nowrap px-5 py-2">
+                  <input
+                    type="checkbox"
+                    class="mr-2 size-4 align-middle accent-indigo-600"
+                    [attr.aria-label]="'Prendre en compte ' + p.path"
+                    [checked]="!p.excluded && !p.error"
+                    [disabled]="!!p.error"
+                    (change)="include.emit({ paths: [p.path], included: $any($event.target).checked })"
+                  />
                   <button
                     type="button"
                     (click)="open.emit(p.path)"
@@ -55,6 +71,8 @@ const TARGETS: Role[] = ['dev', 'patch'];
                 <td class="px-3 py-2">
                   @if (p.error) {
                     <span class="text-rose-700">{{ p.error }}</span>
+                  } @else if (p.excluded) {
+                    <span class="text-slate-400">Non pris en compte</span>
                   } @else if (!p.analysis) {
                     <span class="text-amber-700">Branches à choisir</span>
                   } @else if (p.analysis.totals.missing) {
@@ -62,7 +80,7 @@ const TARGETS: Role[] = ['dev', 'patch'];
                   } @else {
                     <span class="text-emerald-600">✓ À jour</span>
                   }
-                  @if (unsure(p); as n) {
+                  @if (!p.excluded && unsure(p); as n) {
                     <span class="ml-1 text-xs text-amber-700">dont {{ n }} à vérifier</span>
                   }
                   @if (p.warnings) {
@@ -70,7 +88,7 @@ const TARGETS: Role[] = ['dev', 'patch'];
                   }
                 </td>
                 @for (r of targets; track r) {
-                  <td class="px-3 py-2 text-slate-700">{{ p.analysis ? p.analysis.todo[r].length : '—' }}</td>
+                  <td class="px-3 py-2 text-slate-700">{{ p.analysis && !p.excluded ? p.analysis.todo[r].length : '—' }}</td>
                 }
                 <td class="px-3 py-2 font-mono text-xs text-slate-500">{{ p.branches }}</td>
               </tr>
@@ -85,6 +103,15 @@ export class ProjectsOverview {
   readonly projects = input.required<ProjectSummary[]>();
   readonly active = input<string>();
   readonly open = output<string>();
+  readonly include = output<{ paths: string[]; included: boolean }>();
+
+  /** Les dépôts illisibles ne peuvent pas être sélectionnés. */
+  protected readonly selectable = computed(() => this.projects().filter((p) => !p.error));
+  protected readonly included = computed(() => this.selectable().filter((p) => !p.excluded).length);
+
+  protected select(included: boolean) {
+    this.include.emit({ paths: this.selectable().map((p) => p.path), included });
+  }
 
   protected readonly targets = TARGETS;
   protected readonly label = ROLE_LABEL;
