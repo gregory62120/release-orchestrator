@@ -42,6 +42,9 @@ function loadCommitter(): { name: string; email: string } {
                     Annuler : <code>git branch -f {{ r.branch }} {{ r.previous }}</code>
                   </span>
                 }
+                @for (k of r.resolved; track $index) {
+                  <span class="block text-xs text-amber-700">Résolu automatiquement — {{ k }}</span>
+                }
                 @for (p of r.problems; track $index) {
                   <span class="block text-xs text-rose-700">{{ p }}</span>
                 }

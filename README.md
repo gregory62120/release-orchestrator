@@ -41,6 +41,13 @@ Les scripts existent en **bash** (`.sh`) et en **PowerShell** (`.ps1`, Windows) 
 Windows. Ils peuvent être téléchargés, ou affichés et copiés dans l'application. Sous Windows :
 `powershell -ExecutionPolicy Bypass -File chemin\vers\cherry-pick.ps1`.
 
+### Conflits de version des pom.xml
+
+Quand la branche cible a sa propre `<version>` de projet ou de `<parent>`, elle la garde et le reste du commit est
+appliqué ; chaque résolution est listée. Versions de dépendances, plugins et propriétés restent à résoudre à la main.
+Cette règle vaut pour l'application depuis le navigateur, les scripts bash et PowerShell, et l'analyse.
+La version PowerShell n'a jamais été exécutée.
+
 ### Push
 
 Le navigateur ne peut pas pousser sans serveur (CORS, SSH). Le push passe donc par votre git : proposé à la fin de

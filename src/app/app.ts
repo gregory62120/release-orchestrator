@@ -83,7 +83,7 @@ function mergeResults(before: PickResult[], after: PickResult[]): PickResult[] {
   for (const r of after) {
     const old = all.get(`${r.path}|${r.branch}`);
     // `previous` garde le tout premier point de départ, pour annuler l'ensemble.
-    all.set(`${r.path}|${r.branch}`, { ...r, applied: r.applied + (old?.applied ?? 0), previous: old?.previous ?? r.previous });
+    all.set(`${r.path}|${r.branch}`, { ...r, resolved: [...(old?.resolved ?? []), ...r.resolved], applied: r.applied + (old?.applied ?? 0), previous: old?.previous ?? r.previous });
   }
   return [...all.values()];
 }
