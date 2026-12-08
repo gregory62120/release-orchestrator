@@ -2,7 +2,7 @@ import { Component, computed, input, linkedSignal, output, signal, type Writable
 import { buildPushScript, buildScript, pickKey, type PickCommit, type PickTarget } from '../core/cherry-plan';
 import type { PickResult } from '../core/git-writer';
 import { ROLE_LABEL } from '../core/models';
-import { buildPowerShellPushScript, buildPowerShellScript } from '../core/powershell-script';
+import { buildPowerShellPushScript, buildPowerShellScript, toPasteable } from '../core/powershell-script';
 import { ROLE_CHIP } from '../core/role-style';
 import { ScriptViewer } from './script-viewer';
 
@@ -111,7 +111,7 @@ function loadCommitter(): { name: string; email: string } {
               >
                 Modifier
               </button>
-              <app-script-viewer [name]="pushName()" [run]="shell().run" [content]="pushScript()" />
+              <app-script-viewer [name]="pushName()" [run]="shell().run" [content]="shownPushScript()" [paste]="isPowerShell()" />
             }
           </div>
         }
@@ -264,7 +264,7 @@ function loadCommitter(): { name: string; email: string } {
               }
             </div>
           </div>
-          <app-script-viewer [name]="pickName()" [run]="shell().run" [content]="script()" />
+          <app-script-viewer [name]="pickName()" [run]="shell().run" [content]="shownScript()" [paste]="isPowerShell()" />
           <button type="button" (click)="confirming.set(false)" class="cursor-pointer text-sm text-slate-600 underline">
             Modifier la sélection
           </button>
@@ -352,6 +352,13 @@ export class CherryPickPanel {
   );
   protected readonly pushScript = computed(() =>
     (this.shellId() === 'powershell' ? buildPowerShellPushScript : buildPushScript)(this.toPush()),
+  );
+
+  protected readonly isPowerShell = computed(() => this.shellId() === 'powershell');
+  /** À l'écran, PowerShell est proposé sous sa forme à coller ; le fichier téléchargé reste inchangé. */
+  protected readonly shownScript = computed(() => (this.isPowerShell() ? toPasteable(this.script()) : this.script()));
+  protected readonly shownPushScript = computed(() =>
+    this.isPowerShell() ? toPasteable(this.pushScript()) : this.pushScript(),
   );
 
   protected download() {
