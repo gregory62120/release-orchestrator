@@ -22,6 +22,9 @@ différent (à vérifier, non coché), report partiel, revert et conflit possibl
 
 ## Appliquer les cherry-picks manquants (mode dossier)
 
+Les cases de la synthèse choisissent les projets pris en compte (choix mémorisé). Les commits se cochent un par un, par
+branche (« Tout » / « Aucun ») ou en bloc.
+
 Après sélection et validation, au choix :
 
 - **Script** `cherry-pick.sh`, à lancer depuis le dossier des projets. Il utilise votre git, travaille dans un worktree
