@@ -20,6 +20,11 @@ différent (à vérifier, non coché), report partiel, revert et conflit possibl
   fichiers à la demande ; Firefox et Safari listent tout le dossier, ce qui est plus lent. Les worktrees et
   sous-modules (`.git` sous forme de fichier) ne sont pas lus.
 
+## Rafraîchir (Chrome, Edge)
+
+**↻ Rafraîchir** relit le dossier ouvert (après un `git pull` par exemple) en gardant les réglages. Après un
+rechargement de la page, **↻ Rouvrir** reprend le dernier dossier. Aucun `git fetch` n'est fait.
+
 ## Appliquer les cherry-picks manquants (mode dossier)
 
 Les cases de la synthèse choisissent les projets pris en compte (choix mémorisé). Les commits se cochent un par un, par

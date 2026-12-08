@@ -77,6 +77,24 @@
               >
                 Choisir un dossier
               </button>
+              @if (rootHandle()) {
+                <button
+                  type="button"
+                  (click)="refresh()"
+                  [disabled]="!!loading() || applying()"
+                  class="cursor-pointer rounded-lg bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-100 disabled:cursor-wait disabled:opacity-40"
+                >
+                  ↻ Rafraîchir
+                </button>
+              } @else if (lastFolder(); as last) {
+                <button
+                  type="button"
+                  (click)="reopen()"
+                  class="cursor-pointer rounded-lg bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-100"
+                >
+                  ↻ Rouvrir « {{ last.name }} »
+                </button>
+              }
             } @else {
               <label class="text-sm text-slate-600">
                 Dossier :

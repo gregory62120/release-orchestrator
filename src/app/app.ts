@@ -6,6 +6,7 @@ import type { Committer, PickResult } from './core/git-writer';
 import { exportReport, type ExportFormat } from './core/export-report';
 import { findRepositories, fromFileList, fromHandle, type DirEntry } from './core/folder-source';
 import { parseGitGraph } from './core/graph-parser';
+import { loadLastFolder, saveLastFolder } from './core/last-folder';
 import { ROLES, ROLE_LABEL, type ParsedGraph, type Role, type RoleBranches } from './core/models';
 import { ROLE_CHIP } from './core/role-style';
 import { CherryPickPanel } from './ui/cherry-pick-panel';
@@ -156,7 +157,35 @@ export class App {
     });
   });
 
+  /** Dernier dossier ouvert, proposé au retour sur la page. */
+  protected readonly lastFolder = signal<FileSystemDirectoryHandle | undefined>(undefined);
+
+  /** Relit le même dossier en gardant les réglages (branches, projets, commits cochés). */
+  protected async refresh() {
+    const root = this.rootHandle();
+    if (!root || this.loading() || this.applying()) return;
+    await this.loadFolder(fromHandle(root), true);
+  }
+
+  protected async reopen() {
+    const last = this.lastFolder();
+    if (!last || this.loading()) return;
+    this.folderError.set('');
+    try {
+      const handle = last as unknown as { requestPermission(o: { mode: 'read' }): Promise<PermissionState> };
+      if ((await handle.requestPermission({ mode: 'read' })) !== 'granted') {
+        this.folderError.set('Autorisation de lecture refusée.');
+        return;
+      }
+      this.rootHandle.set(last);
+      await this.loadFolder(fromHandle(last));
+    } catch (e) {
+      this.folderError.set(`Lecture impossible : ${(e as Error).message}`);
+    }
+  }
+
   constructor() {
+    if (this.canPickDirectory) void loadLastFolder().then((handle) => this.lastFolder.set(handle));
     effect(() => {
       if (this.jobs().length) untracked(() => this.compare());
     });
@@ -321,6 +350,8 @@ export class App {
     try {
       const handle = await picker.showDirectoryPicker();
       this.rootHandle.set(handle);
+      this.lastFolder.set(handle);
+      void saveLastFolder(handle);
       await this.loadFolder(fromHandle(handle));
     } catch (e) {
       // Fermeture de la fenêtre de choix : rien à signaler.
@@ -360,7 +391,9 @@ export class App {
           if (gitDir) {
             const graph = await loadGraph(gitDir);
             const kept = previous.get(path);
-            const workspace = kept ? { ...kept, graph } : toWorkspace(graph);
+            // Les branches choisies sont gardées, sauf si l'une d'elles n'existe plus.
+            const valid = kept && ROLES.every((r) => !kept.selection[r] || graph.branches.some((b) => b.name === kept.selection[r]));
+            const workspace = kept && valid ? { ...kept, graph } : toWorkspace(graph);
             project = { path, dir, gitDir, workspace };
           } else {
             project = { path, dir, error: 'Worktree ou sous-module : dépôt situé ailleurs, non lisible' };
@@ -370,7 +403,8 @@ export class App {
         }
         this.projects.update((all) => [...all, project]);
       }
-      this.activePath.set(active ?? this.projects().find((p) => p.workspace)?.path);
+      const kept = this.projects().some((p) => p.path === active && p.workspace);
+      this.activePath.set(kept ? active : this.projects().find((p) => p.workspace)?.path);
     } catch (e) {
       this.folderError.set(`Lecture impossible : ${(e as Error).message}`);
     } finally {
