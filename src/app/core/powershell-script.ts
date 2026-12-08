@@ -124,6 +124,13 @@ if ($Failed.Count -eq 0) {
 }
 `;
 
+/**
+ * Version à coller dans un terminal PowerShell, sans fichier. Le bloc `& { }` est lu en entier avant de
+ * s'exécuter (les confirmations ne consomment pas la suite du collage), et `exit` est retiré car il
+ * fermerait la fenêtre.
+ */
+export const toPasteable = (script: string) => `& {\n${script.replace(/^ *exit 1\n/m, '').trimEnd()}\n}\n`;
+
 export function buildPowerShellScript(targets: PickTarget[], withPush: boolean): string {
   const calls = targets.map((t) =>
     [
