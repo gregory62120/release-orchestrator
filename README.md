@@ -42,6 +42,9 @@ Le navigateur ne peut pas pousser sans serveur (CORS, SSH). Le push passe donc p
 `cherry-pick.sh`, ou via `push.sh` (à valider dans l'application) après une application depuis le navigateur. Dans les
 deux cas le script liste les commits et demande confirmation branche par branche. Jamais de push forcé.
 
+En PowerShell, la version affichée dans l'application se colle directement dans le terminal, depuis le dossier des
+projets, sans fichier à télécharger.
+
 ## Mots-clés à ignorer
 
 Les mots-clés saisis sont mémorisés dans le navigateur. Ceux déjà utilisés sont proposés sous le champ : un clic les

@@ -11,19 +11,24 @@ import { Component, input, linkedSignal, signal } from '@angular/core';
       [attr.aria-expanded]="open()"
       (click)="open.set(!open())"
     >
-      {{ open() ? 'Masquer' : 'Afficher' }} {{ name() }}
+      {{ open() ? 'Masquer' : 'Afficher' }} {{ paste() ? 'la version à coller dans PowerShell' : name() }}
     </button>
     @if (open()) {
       <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
         <span class="text-xs text-slate-500">
-          À enregistrer dans un fichier puis lancer avec <code>{{ run() }} {{ name() }}</code>, pas à coller dans le terminal.
+          @if (paste()) {
+            Dans PowerShell, placez-vous dans le dossier des projets (<code>cd</code>), collez puis appuyez sur Entrée.
+          } @else {
+            À enregistrer dans un fichier puis lancer avec <code>{{ run() }} {{ name() }}</code>, pas à coller dans le
+            terminal.
+          }
         </span>
         <button
           type="button"
           class="cursor-pointer rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-100"
           (click)="copy()"
         >
-          {{ state() || 'Copier le script' }}
+          {{ state() || (paste() ? 'Copier pour le terminal' : 'Copier le script') }}
         </button>
       </div>
       <pre
@@ -38,6 +43,8 @@ export class ScriptViewer {
   readonly content = input.required<string>();
   /** Commande qui lance le fichier. */
   readonly run = input.required<string>();
+  /** Le contenu se colle directement dans le terminal. */
+  readonly paste = input(false);
   protected readonly open = signal(false);
   /** Le libellé « Copié » disparaît dès que le script change. */
   protected readonly state = linkedSignal({ source: () => this.content(), computation: () => '' });
