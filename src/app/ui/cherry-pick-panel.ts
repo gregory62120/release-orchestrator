@@ -146,7 +146,11 @@ function loadCommitter(): { name: string; email: string } {
                   Aucun
                 </button>
               </legend>
+              @if (overridden(t)) {
+                <p class="mt-1 text-xs font-semibold text-rose-700">{{ overrideWarning }}</p>
+              }
               @for (c of t.commits; track c.id) {
+                <div class="flex flex-wrap items-center gap-x-3">
                 <label class="mt-1 flex cursor-pointer items-center gap-2 pl-2 text-sm text-slate-700">
                   <input
                     type="checkbox"
@@ -160,6 +164,17 @@ function loadCommitter(): { name: string; email: string } {
                     <span class="text-xs text-amber-700">· {{ c.note }}</span>
                   }
                 </label>
+                @if (c.versionChoice) {
+                  <select
+                    class="mt-1 rounded-md border-0 bg-white px-2 py-1 text-xs ring-1 ring-slate-300"
+                    [attr.aria-label]="'Version du pom pour ' + c.id"
+                    (change)="chooseVersion(t, c, $any($event.target).value === 'commit')"
+                  >
+                    <option value="target" [selected]="!takesVersion(t, c)">Garder la version de la cible</option>
+                    <option value="commit" [selected]="takesVersion(t, c)">Prendre la version du commit</option>
+                  </select>
+                }
+                </div>
               }
             </fieldset>
           }
@@ -178,10 +193,18 @@ function loadCommitter(): { name: string; email: string } {
             <p class="font-semibold">{{ count() }} cherry-pick(s) à appliquer, dans cet ordre :</p>
             @for (t of chosen(); track t.path + t.role) {
               <p class="mt-2 font-mono text-xs font-semibold">{{ t.path }} → {{ t.branch }}</p>
+              @if (overridden(t)) {
+                <p class="text-xs font-semibold text-rose-700">{{ overrideWarning }}</p>
+              }
               <ol class="list-decimal pl-6 text-xs">
                 @for (c of t.commits; track c.id) {
                   <li>
                     {{ c.id }} {{ c.subject }}
+                    @if (c.takeVersion) {
+                      <strong>· prend la version de pom du commit</strong>
+                    } @else if (c.versionChoice) {
+                      <strong>· garde la version de pom de la cible</strong>
+                    }
                     @if (c.note) {
                       <strong>· {{ c.note }}</strong>
                     }
@@ -295,9 +318,41 @@ export class CherryPickPanel {
 
   protected readonly chosen = computed(() =>
     this.targets()
-      .map((t) => ({ ...t, commits: t.commits.filter((c) => this.isChosen(t, c)) }))
+      .map((t) => ({
+        ...t,
+        commits: t.commits
+          .filter((c) => this.isChosen(t, c))
+          .map((c) => ({ ...c, takeVersion: this.takesVersion(t, c) })),
+      }))
       .filter((t) => t.commits.length),
   );
+  private readonly versionFromCommit = signal<Set<string>>(new Set());
+
+  protected takesVersion(t: PickTarget, c: PickCommit) {
+    return !!c.versionChoice && this.versionFromCommit().has(pickKey(t, c.id));
+  }
+
+  protected chooseVersion(t: PickTarget, c: PickCommit, fromCommit: boolean) {
+    this.versionFromCommit.update((set) => {
+      const next = new Set(set);
+      if (fromCommit) next.add(pickKey(t, c.id));
+      else next.delete(pickKey(t, c.id));
+      return next;
+    });
+    // Un commit « à vérifier » est coché quand on demande sa version, décoché sinon.
+    if (c.unsure) this.setAll([{ ...t, commits: [c] }], fromCommit);
+  }
+
+  protected readonly overrideWarning =
+    'Attention : après un commit dont vous prenez la version, les suivants peuvent changer la version sans conflit, même avec « Garder la version de la cible ». Décochez-les ou vérifiez avant de pousser.';
+
+  /** Un commit « garder la cible » suit un commit « prendre la version » sur la même branche. */
+  protected overridden(t: PickTarget) {
+    const chosen = t.commits.filter((c) => this.isChosen(t, c));
+    const first = chosen.findIndex((c) => this.takesVersion(t, c));
+    return first >= 0 && chosen.slice(first + 1).some((c) => c.versionChoice && !this.takesVersion(t, c));
+  }
+
   protected isChosen(t: PickTarget, c: PickCommit) {
     return !!c.unsure === this.toggled().has(pickKey(t, c.id));
   }

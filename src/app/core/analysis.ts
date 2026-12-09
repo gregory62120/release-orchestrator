@@ -137,6 +137,13 @@ function compareSemVer(a: SemVer, b: SemVer): number {
   return a.pre.localeCompare(b.pre, undefined, { numeric: true });
 }
 
+/** Positif si `a` est plus récent que `b` ; NaN si l'un des deux n'est pas un numéro de version. */
+export function compareVersions(a: string, b: string): number {
+  const va = parseSemVer(a);
+  const vb = parseSemVer(b);
+  return va && vb ? compareSemVer(va, vb) : NaN;
+}
+
 /** Tri des tags du plus récent au plus ancien. */
 const byVersion = (a: string, b: string) => {
   const va = parseSemVer(a);

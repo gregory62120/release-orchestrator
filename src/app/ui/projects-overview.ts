@@ -44,6 +44,9 @@ const TARGETS: Role[] = ['dev', 'patch'];
               @for (r of targets; track r) {
                 <th class="px-3 py-2 font-medium">À picker sur {{ label[r] }}</th>
               }
+              @if (tagStats()) {
+                <th class="px-3 py-2 font-medium">Versions (tags)</th>
+              }
               <th class="px-3 py-2 font-medium">Branches de référence</th>
             </tr>
           </thead>
@@ -90,6 +93,21 @@ const TARGETS: Role[] = ['dev', 'patch'];
                 @for (r of targets; track r) {
                   <td class="px-3 py-2 text-slate-700">{{ p.analysis && !p.excluded ? p.analysis.todo[r].length : '—' }}</td>
                 }
+                @if (tagStats(); as stats) {
+                  <td class="px-3 py-2">
+                    @if (!stats[p.path]) {
+                      <span class="text-slate-400">—</span>
+                    } @else if (!stats[p.path].files) {
+                      <span class="text-xs text-amber-700">Aucun fichier de versions</span>
+                    } @else if (!stats[p.path].checked) {
+                      <span class="text-xs text-slate-400">Aucune version choisie</span>
+                    } @else if (stats[p.path].issues) {
+                      <span class="font-semibold text-rose-600">✗ {{ stats[p.path].issues }} pas à jour</span>
+                    } @else {
+                      <span class="text-emerald-600">✓ À jour</span>
+                    }
+                  </td>
+                }
                 <td class="px-3 py-2 font-mono text-xs text-slate-500">{{ p.branches }}</td>
               </tr>
             }
@@ -102,6 +120,8 @@ const TARGETS: Role[] = ['dev', 'patch'];
 export class ProjectsOverview {
   readonly projects = input.required<ProjectSummary[]>();
   readonly active = input<string>();
+  /** Résultat de la vérification des tags par projet ; absent tant que le projet des tags n'est pas chargé. */
+  readonly tagStats = input<Record<string, { files: number; checked: number; issues: number }>>();
   readonly open = output<string>();
   readonly include = output<{ paths: string[]; included: boolean }>();
 
@@ -118,7 +138,7 @@ export class ProjectsOverview {
 
   protected unsure(p: ProjectSummary) {
     const targets = p.analysis?.sources.flatMap((s) => s.checks.flatMap((c) => c.targets.map((t) => ({ c, t })))) ?? [];
-    const keys = targets.filter(({ t }) => t.verdict?.kind === 'differs').map(({ c, t }) => `${c.commit.id}>${t.role}`);
+    const keys = targets.filter(({ t }) => t.verdict?.kind === 'differs' || t.verdict?.kind === 'version').map(({ c, t }) => `${c.commit.id}>${t.role}`);
     return new Set(keys).size;
   }
 }

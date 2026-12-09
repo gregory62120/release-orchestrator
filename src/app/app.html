@@ -146,7 +146,96 @@
           [active]="activePath()"
           (open)="activePath.set($event)"
           (include)="includeProjects($event)"
+          [tagStats]="tagStats()"
         />
+      }
+
+      @if (mode() === 'folder' && projects().length) {
+        <section class="mt-4 rounded-xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+          <h3 class="text-sm font-semibold text-slate-900">Versions attendues (projet des tags)</h3>
+          <p class="mt-1 text-sm text-slate-600">
+            Choisissez le projet git qui contient les fichiers de versions (un fichier par projet, lignes
+            <code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">VERSION_2027-01=2027.01.01</code>), puis la version
+            cible de chaque branche. Le dernier tag de la branche est comparé au tag attendu.
+          </p>
+          <div class="mt-3 flex flex-wrap items-center gap-3">
+            @if (canPickDirectory) {
+              <button
+                type="button"
+                (click)="pickTagFolder()"
+                class="cursor-pointer rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500"
+              >
+                Choisir le projet des tags
+              </button>
+              @if (tagHandle()) {
+                <button
+                  type="button"
+                  (click)="refreshTags()"
+                  [disabled]="!!tagLoading()"
+                  class="cursor-pointer rounded-lg bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  ↻ Rafraîchir
+                </button>
+              } @else if (lastTagFolder(); as last) {
+                <button
+                  type="button"
+                  (click)="reopenTags()"
+                  class="cursor-pointer rounded-lg bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-100"
+                >
+                  ↻ Rouvrir « {{ last.name }} »
+                </button>
+              }
+            } @else {
+              <label class="text-sm text-slate-600">
+                Projet des tags :
+                <input type="file" webkitdirectory (change)="pickTagFiles($event)" />
+              </label>
+            }
+            @if (tagLoading()) {
+              <span class="text-sm text-slate-500" role="status">{{ tagLoading() }}</span>
+            } @else if (tagDir()) {
+              <span class="text-sm text-slate-500">{{ tagName() }} · {{ tagFiles().length }} fichier(s) de versions</span>
+            }
+          </div>
+          @if (tagError()) {
+            <p class="mt-3 text-sm text-rose-600">{{ tagError() }}</p>
+          }
+
+          @if (tagDir()) {
+            <div class="mt-3 space-y-2 rounded-lg bg-slate-50 p-3 text-xs text-slate-600 ring-1 ring-slate-200">
+              <p [class]="tagFetchOld() ? 'font-semibold text-rose-700' : ''">
+                {{ tagFetchOld() ? '⚠' : '✓' }} {{ tagFetchLabel() }}.
+                L'application ne peut pas faire de <code>fetch</code> ni de <code>pull</code> : lancez cette commande
+                depuis le dossier qui contient « {{ tagName() }} », puis cliquez sur Rafraîchir.
+              </p>
+              <app-script-viewer
+                name="la commande de mise à jour (bash)"
+                run="bash"
+                [content]="updateBash()"
+                [paste]="true"
+                hint="Collez-la dans votre terminal."
+              />
+              <app-script-viewer
+                name="la commande de mise à jour (PowerShell)"
+                run="powershell"
+                [content]="updatePowerShell()"
+                [paste]="true"
+                hint="Collez-la dans votre terminal."
+              />
+            </div>
+
+            @if (outdatedCount()) {
+              <p class="mt-4 rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-700 ring-1 ring-rose-200" role="alert">
+                ✗ {{ outdatedCount() }} projet(s) pas à jour par rapport aux versions attendues.
+              </p>
+            } @else if (tagStats() && tagChosen()) {
+              <p class="mt-4 rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                ✓ Tous les projets contrôlés sont à jour.
+              </p>
+            }
+            <app-tag-panel class="mt-3" [rows]="tagRows()" (choose)="chooseTag($event)" />
+          }
+        </section>
       }
 
       @if (mode() === 'folder') {
@@ -255,6 +344,11 @@
       <section class="space-y-4">
         <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-500">3 · État des versions</h2>
         <app-versions-panel [versions]="a.versions" />
+        @if (activeTag(); as tag) {
+          @if (tagChosenIn(tag)) {
+            <app-tag-report [row]="tag" />
+          }
+        }
       </section>
 
       <section class="space-y-4">

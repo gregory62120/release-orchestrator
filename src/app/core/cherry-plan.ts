@@ -20,6 +20,10 @@ export interface PickCommit {
   note?: string;
   /** À vérifier à la main : non coché par défaut. */
   unsure?: boolean;
+  /** La version d'un pom diffère : le choix est proposé. */
+  versionChoice?: boolean;
+  /** Choix fait : prendre la version du commit plutôt que garder celle de la cible. */
+  takeVersion?: boolean;
 }
 
 export const pickKey = (t: PickTarget, id: string) => `${t.path}|${t.role}|${id}`;
@@ -45,7 +49,7 @@ export function pickTargets(
       const key = verdict?.patch ?? normalizeSubject(subject);
       if (unique.has(key)) continue;
       const note = verdict && verdict.kind !== 'missing' ? VERDICT_LABEL[verdict.kind] : undefined;
-      unique.set(key, { id, subject, note, unsure: verdict?.kind === 'differs' });
+      unique.set(key, { id, subject, note, unsure: verdict?.kind === 'differs' || verdict?.kind === 'version', versionChoice: verdict?.versionChoice });
     }
     // Une branche distante (`origin/x`) ne peut pas recevoir de commit : on vise la branche locale.
     const remote = graph.branches.find((b) => b.name === selection[role])?.remote;
@@ -139,7 +143,7 @@ pom_version() {
 
 # Résout le cherry-pick en cours dans $1. Échoue sans rien valider si un conflit ne relève pas des versions.
 resolve_pom() {
-  local dir=$1 id=$2 files file tmp slot base ours theirs notes=
+  local dir=$1 id=$2 side=$3 files file tmp slot base ours theirs notes=
   files=$(git -C "$dir" -c core.quotepath=off diff --name-only --diff-filter=U)
   [ -n "$files" ] || return 1
   tmp=$(mktemp -d)
@@ -153,21 +157,31 @@ resolve_pom() {
       ours=$(pom_version get "$slot" "" "$tmp/ours")
       theirs=$(pom_version get "$slot" "" "$tmp/theirs")
       [ -n "$base" ] && [ -n "$ours" ] && [ -n "$theirs" ] && [ "$base" != "$ours" ] || continue
+      if [ "$side" = commit ] && [ "$theirs" != "$base" ]; then
+        pom_version set "$slot" "$theirs" "$tmp/base" >"$tmp/new" && mv "$tmp/new" "$tmp/base"
+        pom_version set "$slot" "$theirs" "$tmp/ours" >"$tmp/new" && mv "$tmp/new" "$tmp/ours"
+        [ "$theirs" = "$ours" ] || notes="$notes  $id $file ($slot) : $theirs prise du commit, la cible avait $ours\\n"
+        continue
+      fi
       pom_version set "$slot" "$ours" "$tmp/base" >"$tmp/new" && mv "$tmp/new" "$tmp/base"
       pom_version set "$slot" "$ours" "$tmp/theirs" >"$tmp/new" && mv "$tmp/new" "$tmp/theirs"
-      [ "$theirs" = "$ours" ] || notes="$notes  $id $file ($slot) : $ours conservée, le commit avait $theirs\n"
+      [ "$theirs" = "$ours" ] || [ "$theirs" = "$base" ] || notes="$notes  $id $file ($slot) : $ours conservée, le commit avait $theirs\n"
     done
     git merge-file -q -p "$tmp/ours" "$tmp/base" "$tmp/theirs" >"$tmp/merged" || { rm -rf "$tmp"; return 1; }
     cp "$tmp/merged" "$dir/$file" && git -C "$dir" add -- "$file" || { rm -rf "$tmp"; return 1; }
   done <<<"$files"
   rm -rf "$tmp"
+  if git -C "$dir" diff --cached --quiet; then
+    echo "$id ne change que la version du pom : la cible garde la sienne, rien à appliquer."
+    return 1
+  fi
   GIT_EDITOR=true git -C "$dir" cherry-pick --continue || return 1
   printf 'Version de pom résolue automatiquement :\n%b' "$notes"
 }
 `;
 
 const PICK_FUNCTION = `pick() {
-  local repo=$1 branch=$2 dir tmp= id before after
+  local repo=$1 branch=$2 dir tmp= id before after side
   shift 2
   echo
   echo "=== $repo → $branch"
@@ -198,10 +212,12 @@ const PICK_FUNCTION = `pick() {
   before=$(git -C "$dir" rev-parse --short HEAD)
   echo "Avant : $before"
   for id in "$@"; do
+    side=target
+    case $id in *:commit) side=commit id=\${id%:commit} ;; esac
     if git -C "$dir" cherry-pick -x "$id"; then
       continue
     fi
-    if resolve_pom "$dir" "$id"; then
+    if resolve_pom "$dir" "$id" "$side"; then
       continue
     fi
     git -C "$dir" cherry-pick --abort 2>/dev/null
@@ -231,11 +247,14 @@ else
 fi
 `;
 
+/** Le suffixe `:commit` demande au script de prendre la version de pom du commit. */
+export const scriptId = (c: PickCommit) => (c.takeVersion ? `${c.id}:commit` : c.id);
+
 export function buildScript(targets: PickTarget[], withPush: boolean): string {
   const calls = targets.map((t) =>
     [
       ...t.commits.map((c) => `# ${c.id} ${c.subject.replace(/[\r\n]+/g, ' ')}`),
-      `pick ${quote(t.dir)} ${quote(t.branch)} ${t.commits.map((c) => quote(c.id)).join(' ')}`,
+      `pick ${quote(t.dir)} ${quote(t.branch)} ${t.commits.map((c) => quote(scriptId(c))).join(' ')}`,
     ].join('\n'),
   );
   const parts = [SCRIPT_HEADER, `WITH_PUSH=${withPush ? 1 : 0}\n`, PUSH_FUNCTION, POM_FUNCTIONS, PICK_FUNCTION];

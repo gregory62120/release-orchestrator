@@ -7,11 +7,14 @@ import { exportReport, type ExportFormat } from './core/export-report';
 import { findRepositories, fromFileList, fromHandle, type DirEntry } from './core/folder-source';
 import { parseGitGraph } from './core/graph-parser';
 import { loadLastFolder, saveLastFolder } from './core/last-folder';
+import { checkTag, lastFetch, projectName, readTagFiles, optionId, type TagFile, type TagRow } from './core/tag-versions';
 import { ROLES, ROLE_LABEL, type ParsedGraph, type Role, type RoleBranches } from './core/models';
 import { ROLE_CHIP } from './core/role-style';
 import { CherryPickPanel } from './ui/cherry-pick-panel';
 import { CommitMatrix } from './ui/commit-matrix';
 import { KeywordFilter, splitKeywords } from './ui/keyword-filter';
+import { TagPanel, TagReport } from './ui/tag-panel';
+import { ScriptViewer } from './ui/script-viewer';
 import { ProjectsOverview, type ProjectSummary } from './ui/projects-overview';
 import { ReleasesTable } from './ui/releases-table';
 import { SourceReportView } from './ui/source-report';
@@ -34,6 +37,16 @@ function loadKeywords(): string {
     return localStorage.getItem(KEYWORDS_KEY) ?? '';
   } catch {
     return '';
+  }
+}
+
+const TAG_CHOICES_KEY = 'release-orchestrator.tag-choices';
+
+function loadTagChoices(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(TAG_CHOICES_KEY) ?? '{}');
+  } catch {
+    return {};
   }
 }
 
@@ -92,7 +105,7 @@ const NO_SELECTION: RoleBranches = { tnr: '', patch: '', dev: '' };
 
 @Component({
   selector: 'app-root',
-  imports: [VersionsPanel, ReleasesTable, TodoPanel, SourceReportView, CommitMatrix, VersionMatrix, ProjectsOverview, CherryPickPanel, KeywordFilter],
+  imports: [VersionsPanel, ReleasesTable, TodoPanel, SourceReportView, CommitMatrix, VersionMatrix, ProjectsOverview, CherryPickPanel, KeywordFilter, TagPanel, TagReport, ScriptViewer],
   templateUrl: './app.html',
 })
 export class App {
@@ -157,6 +170,171 @@ export class App {
     });
   });
 
+  // --- Projet des tags : versions attendues par projet et par branche ---
+  protected readonly tagDir = signal<DirEntry | undefined>(undefined);
+  protected readonly tagHandle = signal<FileSystemDirectoryHandle | undefined>(undefined);
+  protected readonly lastTagFolder = signal<FileSystemDirectoryHandle | undefined>(undefined);
+  protected readonly tagName = signal('');
+  protected readonly tagFiles = signal<TagFile[]>([]);
+  protected readonly tagFetched = signal<number | undefined>(undefined);
+  protected readonly tagLoading = signal('');
+  protected readonly tagError = signal('');
+  private readonly tagChoices = signal(loadTagChoices());
+  private tagToken = 0;
+
+  /** Noms de projets, sous forme de texte pour ne relancer la lecture que s'ils changent. */
+  private readonly projectNames = computed(() =>
+    [...new Set(this.projects().filter((p) => !p.error).map((p) => projectName(p.path)))].sort().join('\n'),
+  );
+
+  protected readonly tagRows = computed<TagRow[]>(() => {
+    if (!this.tagDir()) return [];
+    const files = this.tagFiles();
+    const choices = this.tagChoices();
+    const summaries = this.summaries();
+    return this.projects().flatMap(({ path, workspace }, i) => {
+      const summary = summaries[i];
+      if (!workspace || summary.excluded || summary.error) return [];
+      const matching = files.filter((f) => f.name === projectName(path));
+      const options = matching.flatMap((f) => f.entries);
+      const analysis = summary.analysis;
+      const roles = (['dev', 'patch', 'tnr'] as Role[])
+        .filter((role) => analysis?.roles.includes(role))
+        .map((role) => {
+          const selected = options.find((o) => optionId(o) === choices[this.tagKey(path, role)]);
+          const info = analysis!.versions.find((v) => v.role === role);
+          return {
+            role,
+            branch: workspace.selection[role],
+            selected,
+            status: selected && info ? checkTag(workspace.graph, info, selected.tag) : undefined,
+          };
+        });
+      return [{ path, files: matching, options, roles }];
+    });
+  });
+
+  protected readonly tagStats = computed(() => {
+    if (!this.tagDir()) return undefined;
+    return Object.fromEntries(
+      this.tagRows().map((row) => {
+        const chosen = row.roles.filter((r) => r.selected);
+        return [row.path, { files: row.files.length, checked: chosen.length, issues: chosen.filter((r) => r.status && r.status.kind !== 'ok').length }];
+      }),
+    );
+  });
+
+  /** Au moins une version cible a été choisie. */
+  protected readonly tagChosen = computed(() => Object.values(this.tagStats() ?? {}).some((s) => s.checked));
+
+  protected tagChosenIn(row: TagRow) {
+    return row.roles.some((r) => r.selected);
+  }
+
+  protected readonly outdatedCount = computed(() => Object.values(this.tagStats() ?? {}).filter((s) => s.issues).length);
+  protected readonly activeTag = computed(() => this.tagRows().find((r) => r.path === this.activePath()));
+  /** Un fetch de plus de 24 h (ou jamais fait) fausse la vérification. */
+  protected readonly tagFetchOld = computed(() => {
+    const at = this.tagFetched();
+    return at === undefined || Date.now() - at > 24 * 3600 * 1000;
+  });
+  protected readonly tagFetchLabel = computed(() => {
+    const at = this.tagFetched();
+    return at === undefined ? 'Aucun fetch détecté' : `Dernier fetch : ${new Date(at).toLocaleString('fr-FR')}`;
+  });
+  protected readonly updateBash = computed(() => {
+    const dir = `'${this.tagName().replace(/'/g, `'\\''`)}'`;
+    return `git -C ${dir} fetch --all --prune --tags && git -C ${dir} pull --ff-only`;
+  });
+  protected readonly updatePowerShell = computed(() => {
+    const dir = `'${this.tagName().replace(/['‘’]/g, '$&$&')}'`;
+    return `git -C ${dir} fetch --all --prune --tags; git -C ${dir} pull --ff-only`;
+  });
+
+  private tagKey(path: string, role: Role) {
+    return `${this.folderName()}/${path}|${role}`;
+  }
+
+  protected chooseTag({ path, role, value }: { path: string; role: Role; value: string }) {
+    const next = { ...this.tagChoices() };
+    if (value) next[this.tagKey(path, role)] = value;
+    else delete next[this.tagKey(path, role)];
+    this.tagChoices.set(next);
+    try {
+      localStorage.setItem(TAG_CHOICES_KEY, JSON.stringify(next));
+    } catch {
+      // stockage indisponible : le choix ne vaut que pour cette session
+    }
+  }
+
+  private setTagRoot(root: DirEntry, name: string) {
+    this.tagName.set(name);
+    this.tagDir.set(root);
+  }
+
+  protected async pickTagFolder() {
+    const picker = window as unknown as { showDirectoryPicker(): Promise<FileSystemDirectoryHandle> };
+    try {
+      const handle = await picker.showDirectoryPicker();
+      this.tagHandle.set(handle);
+      this.lastTagFolder.set(handle);
+      void saveLastFolder(handle, 'tags');
+      this.setTagRoot(fromHandle(handle), handle.name);
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') this.tagError.set(`Lecture impossible : ${(e as Error).message}`);
+    }
+  }
+
+  protected pickTagFiles(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const root = fromFileList(input.files ?? []);
+    input.value = '';
+    if (root) {
+      this.tagHandle.set(undefined);
+      this.setTagRoot(root, root.name);
+    }
+  }
+
+  /** Relit le projet des tags (après un `git pull`). */
+  protected refreshTags() {
+    const handle = this.tagHandle();
+    if (handle) this.setTagRoot(fromHandle(handle), handle.name);
+  }
+
+  protected async reopenTags() {
+    const last = this.lastTagFolder();
+    if (!last) return;
+    this.tagError.set('');
+    try {
+      const handle = last as unknown as { requestPermission(o: { mode: 'read' }): Promise<PermissionState> };
+      if ((await handle.requestPermission({ mode: 'read' })) !== 'granted') {
+        this.tagError.set('Autorisation de lecture refusée.');
+        return;
+      }
+      this.tagHandle.set(last);
+      this.setTagRoot(fromHandle(last), last.name);
+    } catch (e) {
+      this.tagError.set(`Lecture impossible : ${(e as Error).message}`);
+    }
+  }
+
+  private async readTags(root: DirEntry, names: string) {
+    const token = ++this.tagToken;
+    this.tagLoading.set('Lecture du projet des tags…');
+    this.tagError.set('');
+    try {
+      const files = await readTagFiles(root, new Set(names ? names.split('\n') : []));
+      const fetched = await lastFetch(root);
+      if (token !== this.tagToken) return;
+      this.tagFiles.set(files);
+      this.tagFetched.set(fetched);
+    } catch (e) {
+      if (token === this.tagToken) this.tagError.set(`Lecture impossible : ${(e as Error).message}`);
+    } finally {
+      if (token === this.tagToken) this.tagLoading.set('');
+    }
+  }
+
   /** Dernier dossier ouvert, proposé au retour sur la page. */
   protected readonly lastFolder = signal<FileSystemDirectoryHandle | undefined>(undefined);
 
@@ -185,7 +363,15 @@ export class App {
   }
 
   constructor() {
-    if (this.canPickDirectory) void loadLastFolder().then((handle) => this.lastFolder.set(handle));
+    if (this.canPickDirectory) {
+      void loadLastFolder().then((handle) => this.lastFolder.set(handle));
+      void loadLastFolder('tags').then((handle) => this.lastTagFolder.set(handle));
+    }
+    effect(() => {
+      const root = this.tagDir();
+      const names = this.projectNames();
+      if (root) untracked(() => this.readTags(root, names));
+    });
     effect(() => {
       if (this.jobs().length) untracked(() => this.compare());
     });
