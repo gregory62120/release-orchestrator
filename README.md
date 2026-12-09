@@ -30,7 +30,7 @@ rechargement de la page, **↻ Rouvrir** reprend le dernier dossier. Aucun `git 
 En mode dossier, un second projet git peut contenir les versions attendues : un fichier par projet (nommé comme le
 dossier du projet, avec ou sans extension, dans n'importe quel sous-dossier) avec des lignes `VERSION_2027-01=2027.01.01`.
 Pour chaque projet et chaque branche (Dev, Patch, TNR), choisissez la version cible : le **dernier tag de la branche**
-est comparé au tag attendu (`v1.2.0` et `1.2.0` sont équivalents) et les projets pas à jour sont mis en évidence, dans
+est comparé au tag attendu (`v1.2.0`, `1.2.0` et `nom-du-projet-1.2.0` sont équivalents : le nom du projet en début de tag est retiré) et les projets pas à jour sont mis en évidence, dans
 la synthèse, le tableau des versions et le rapport. L'application ne fait ni `fetch` ni `pull` : elle affiche la date du
 dernier fetch du projet des tags et les commandes à lancer.
 

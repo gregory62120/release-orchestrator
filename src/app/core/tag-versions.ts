@@ -88,11 +88,20 @@ export interface TagStatus {
   message: string;
 }
 
-/** `v1.2.0` et `1.2.0` désignent la même version. */
-const same = (a: string, b: string) => a === b || a.replace(/^v/i, '') === b.replace(/^v/i, '');
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Le numéro de version d'un tag : sans le nom du projet qui le précède (`test-ui-2027.01.07`, `Test-UI_2027.01.07`)
+ * ni le `v` (`v1.2.0`).
+ */
+export function bareTag(tag: string, project: string): string {
+  const prefix = project ? new RegExp(`^${escape(project)}[-_./ ]*`, 'i') : undefined;
+  return (prefix ? tag.replace(prefix, '') : tag).replace(/^v/i, '');
+}
 
 /** « À jour » : le dernier tag de la branche est exactement le tag attendu. */
-export function checkTag(graph: ParsedGraph, info: VersionInfo, expected: string): TagStatus {
+export function checkTag(graph: ParsedGraph, info: VersionInfo, expected: string, project = ''): TagStatus {
+  const same = (a: string, b: string) => a === b || bareTag(a, project) === bareTag(b, project);
   const holders = graph.commits.filter((c) => c.tags.some((t) => same(t, expected)));
   const exists = holders.length > 0;
   const ancestors = new Set<string>();
@@ -119,7 +128,7 @@ export function checkTag(graph: ParsedGraph, info: VersionInfo, expected: string
     const since = info.commitsSince ? ` · +${info.commitsSince} commit(s) depuis le tag` : '';
     return { ...base, kind: 'ok', message: `À jour : ${info.lastTag}${since}` };
   }
-  const order = compareVersions(info.lastTag, expected);
+  const order = compareVersions(bareTag(info.lastTag, project), bareTag(expected, project));
   if (Number.isNaN(order)) {
     return { ...base, kind: 'unknown', message: `Versions non comparables : dernier tag ${info.lastTag}, attendu ${expected}${where}` };
   }
