@@ -71,7 +71,7 @@ import { CopyButton } from './copy-button';
                       </span>
                     } @else {
                       <span class="inline-flex items-center rounded-md bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700 ring-1 ring-rose-200">
-                        {{ t.verdict?.kind === 'differs' ? '⚠' : '✗' }}
+                        {{ t.verdict?.kind === 'differs' || t.verdict?.kind === 'version' ? '⚠' : '✗' }}
                         {{ t.verdict ? verdictLabel[t.verdict.kind] : 'Manquant' }}
                       </span>
                       @if (t.verdict; as v) {

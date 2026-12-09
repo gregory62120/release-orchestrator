@@ -128,7 +128,7 @@ export function contentChecker(gitDir: DirEntry, graph: ParsedGraph) {
   });
 
   /** Ce que donnerait l'application d'un fichier du commit sur la cible. */
-  const fileState = async (change: Change, target?: Entry): Promise<FileState> => {
+  const fileState = async (change: Change, target?: Entry, choices?: Set<string>): Promise<FileState> => {
     const { before, after } = change;
     if (same(target, after)) return 'present';
     if (same(target, before)) return 'absent';
@@ -137,6 +137,9 @@ export function contentChecker(gitDir: DirEntry, graph: ParsedGraph) {
     if (!base || !theirs || !ours) return 'conflict';
     const merged = merge(change.path, base.join(''), ours.join(''), theirs.join(''));
     if (merged.conflict) return 'conflict';
+    if (merged.kept.length) choices?.add(change.path);
+    // Écarter la version du commit ne veut pas dire qu'elle est reportée.
+    if (merged.versionOnly) return 'version';
     // La fusion ne change rien à la cible : la modification y est déjà.
     return merged.text === ours.join('') ? 'present' : 'absent';
   };
@@ -192,18 +195,21 @@ export function contentChecker(gitDir: DirEntry, graph: ParsedGraph) {
   return async function check(id: string, tip: string, sameMessage?: string): Promise<Verdict> {
     const target = (await commit(tip)).tree;
     const files: FileDiff[] = [];
+    /** Fichiers où la version de la cible et celle du commit s'opposent. */
+    const choices = new Set<string>();
     for (const change of await changes(id)) {
-      const state = await fileState(change, await entryAt(target, change.path));
+      const state = await fileState(change, await entryAt(target, change.path), choices);
       files.push({ path: change.path, state, lines: state === 'present' ? [] : await preview(change) });
     }
     const { id: fingerprint } = await patch(id);
-    const result = (kind: Verdict['kind'], matchId?: string): Verdict => ({ kind, matchId, files, patch: fingerprint });
+    const result = (kind: Verdict['kind'], matchId?: string): Verdict => ({ kind, matchId, files, patch: fingerprint, versionChoice: choices.size > 0 });
 
     if (files.every((f) => f.state === 'present')) return result('content', sameMessage);
     const found = await findPatch(id, tip);
     // Même diff dans l'historique : reporté, même si les lignes ont évolué depuis.
     if (found && !found.reverted) return result('patch', found.id);
     if (found) return result('reverted', found.id);
+    if (files.every((f) => f.state === 'present' || f.state === 'version')) return result('version', sameMessage);
     // Un message identique sans aucun fichier commun désigne un autre travail (« fix typo »).
     if (sameMessage) {
       const touched = new Set((await changes(sameMessage)).map((c) => c.path));

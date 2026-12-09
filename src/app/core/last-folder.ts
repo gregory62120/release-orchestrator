@@ -20,8 +20,9 @@ function run<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDB
   });
 }
 
-export const saveLastFolder = (handle: FileSystemDirectoryHandle) =>
-  run('readwrite', (store) => store.put(handle, 'last')).catch(() => undefined);
+/** `slot` : « last » pour le dossier des projets, « tags » pour le projet des tags. */
+export const saveLastFolder = (handle: FileSystemDirectoryHandle, slot = 'last') =>
+  run('readwrite', (store) => store.put(handle, slot)).catch(() => undefined);
 
-export const loadLastFolder = (): Promise<FileSystemDirectoryHandle | undefined> =>
-  run('readonly', (store) => store.get('last')).catch(() => undefined);
+export const loadLastFolder = (slot = 'last'): Promise<FileSystemDirectoryHandle | undefined> =>
+  run('readonly', (store) => store.get(slot)).catch(() => undefined);

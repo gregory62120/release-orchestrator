@@ -190,7 +190,7 @@ async function applyTarget(
   }
   tip = start;
 
-  for (const { id, subject } of target.commits) {
+  for (const { id, subject, takeVersion } of target.commits) {
     try {
       const oid = await git.expandOid({ ...repo, oid: id });
       const kept: string[] = [];
@@ -200,14 +200,18 @@ async function applyTarget(
         committer,
         noUpdateBranch: true,
         mergeDriver: ({ contents: [base, ours, theirs], path: file }) => {
-          const merged = merge(file, base, ours, theirs);
+          const merged = merge(file, base, ours, theirs, takeVersion ? 'commit' : 'target');
           kept.push(...merged.kept);
           return { cleanMerge: !merged.conflict, mergedText: merged.text };
         },
       });
       const { commit } = await git.readCommit({ ...repo, oid: picked });
       if (commit.tree === (await git.readCommit({ ...repo, oid: tip })).commit.tree) {
-        result.problems.push(`${id} ${subject} : vide, les changements sont déjà présents.`);
+        result.problems.push(
+          kept.length
+            ? `${id} ${subject} : ne change que la version du pom, la cible garde la sienne. Rien n'a été appliqué.`
+            : `${id} ${subject} : vide, les changements sont déjà présents.`,
+        );
         continue;
       }
       // Même mention que `git cherry-pick -x`.
