@@ -1,4 +1,4 @@
-import type { PickTarget } from './cherry-plan';
+import { scriptId, type PickTarget } from './cherry-plan';
 
 /**
  * Version PowerShell des scripts (Windows PowerShell 5.1 et PowerShell 7).
@@ -81,7 +81,7 @@ function Find-PomElement([string]$Xml, [string]$Want) {
 }
 
 # Résout le cherry-pick en cours. Renvoie $false, sans rien valider, si un conflit ne relève pas des versions.
-function Resolve-Pom([string]$Dir, [string]$Id) {
+function Resolve-Pom([string]$Dir, [string]$Id, [string]$Side) {
   $files = @(git -C $Dir -c core.quotepath=off diff --name-only --diff-filter=U)
   if ($files.Count -eq 0) { return $false }
   if (@($files | Where-Object { $_ -cnotmatch '(^|/)pom\.xml$' }).Count -gt 0) { return $false }
@@ -108,17 +108,29 @@ function Resolve-Pom([string]$Dir, [string]$Id) {
         $ov = $ours.Substring($o.Start, $o.End - $o.Start)
         $tv = $theirs.Substring($t.Start, $t.End - $t.Start)
         if ($bv -ceq $ov) { continue }
+        if ($Side -eq 'commit' -and $tv -cne $bv) {
+          $base = $base.Substring(0, $b.Start) + $tv + $base.Substring($b.End)
+          $ours = $ours.Substring(0, $o.Start) + $tv + $ours.Substring($o.End)
+          if ($tv -cne $ov) { $notes.Add("  $Id $file ($slot) : $tv prise du commit, la cible avait $ov") }
+          continue
+        }
         $base = $base.Substring(0, $b.Start) + $ov + $base.Substring($b.End)
         $theirs = $theirs.Substring(0, $t.Start) + $ov + $theirs.Substring($t.End)
-        if ($tv -cne $ov) { $notes.Add("  $Id $file ($slot) : $ov conservée, le commit avait $tv") }
+        if ($tv -cne $ov -and $tv -cne $bv) { $notes.Add("  $Id $file ($slot) : $ov conservée, le commit avait $tv") }
       }
       [System.IO.File]::WriteAllText($paths[0], $base, $latin1)
+      [System.IO.File]::WriteAllText($paths[1], $ours, $latin1)
       [System.IO.File]::WriteAllText($paths[2], $theirs, $latin1)
       git -C $Dir merge-file -q $names[1] $names[0] $names[2]
       if ($LASTEXITCODE -ne 0) { return $false }
       Copy-Item -LiteralPath $paths[1] -Destination (Join-Path $Dir $file) -Force -ErrorAction Stop
       git -C $Dir add -- $file
       if ($LASTEXITCODE -ne 0) { return $false }
+    }
+    git -C $Dir diff --cached --quiet
+    if ($LASTEXITCODE -eq 0) {
+      Write-Host "$Id ne change que la version du pom : la cible garde la sienne, rien à appliquer."
+      return $false
     }
     $editor = $env:GIT_EDITOR
     $env:GIT_EDITOR = 'true'
@@ -175,9 +187,11 @@ const PICK_FUNCTION = String.raw`function Invoke-Pick([string]$Repo, [string]$Br
 
   $before = git -C $dir rev-parse --short HEAD
   Write-Host "Avant : $before"
-  foreach ($id in $Commits) {
+  foreach ($item in $Commits) {
+    $id = $item -replace ':commit$', ''
+    $side = if ($item -cne $id) { 'commit' } else { 'target' }
     git -C $dir cherry-pick -x $id
-    if ($LASTEXITCODE -ne 0 -and -not (Resolve-Pom $dir $id)) {
+    if ($LASTEXITCODE -ne 0 -and -not (Resolve-Pom $dir $id $side)) {
       $null = git -C $dir rev-parse -q --verify CHERRY_PICK_HEAD
       if ($LASTEXITCODE -eq 0) { git -C $dir cherry-pick --abort }
       $Failed.Add("$Repo ($Branch) : $id à faire à la main (conflit ou commit vide)")
@@ -215,7 +229,7 @@ export function buildPowerShellScript(targets: PickTarget[], withPush: boolean):
   const calls = targets.map((t) =>
     [
       ...t.commits.map((c) => `# ${c.id} ${c.subject.replace(/[\r\n]+/g, ' ')}`),
-      `Invoke-Pick ${quote(t.dir)} ${quote(t.branch)} @(${t.commits.map((c) => quote(c.id)).join(', ')})`,
+      `Invoke-Pick ${quote(t.dir)} ${quote(t.branch)} @(${t.commits.map((c) => quote(scriptId(c))).join(', ')})`,
     ].join('\n'),
   );
   const parts = [HEADER, `$WithPush = $${withPush}\n`, PUSH_FUNCTION, POM_FUNCTIONS, PICK_FUNCTION];

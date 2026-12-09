@@ -25,6 +25,15 @@ différent (à vérifier, non coché), report partiel, revert et conflit possibl
 **↻ Rafraîchir** relit le dossier ouvert (après un `git pull` par exemple) en gardant les réglages. Après un
 rechargement de la page, **↻ Rouvrir** reprend le dernier dossier. Aucun `git fetch` n'est fait.
 
+## Versions attendues (projet des tags)
+
+En mode dossier, un second projet git peut contenir les versions attendues : un fichier par projet (nommé comme le
+dossier du projet, avec ou sans extension, dans n'importe quel sous-dossier) avec des lignes `VERSION_2027-01=2027.01.01`.
+Pour chaque projet et chaque branche (Dev, Patch, TNR), choisissez la version cible : le **dernier tag de la branche**
+est comparé au tag attendu (`v1.2.0` et `1.2.0` sont équivalents) et les projets pas à jour sont mis en évidence, dans
+la synthèse, le tableau des versions et le rapport. L'application ne fait ni `fetch` ni `pull` : elle affiche la date du
+dernier fetch du projet des tags et les commandes à lancer.
+
 ## Appliquer les cherry-picks manquants (mode dossier)
 
 Les cases de la synthèse choisissent les projets pris en compte (choix mémorisé). Les commits se cochent un par un, par
@@ -44,7 +53,9 @@ Windows. Ils peuvent être téléchargés, ou affichés et copiés dans l'applic
 ### Conflits de version des pom.xml
 
 Quand la branche cible a sa propre `<version>` de projet ou de `<parent>`, elle la garde et le reste du commit est
-appliqué ; chaque résolution est listée. Versions de dépendances, plugins et propriétés restent à résoudre à la main.
+appliqué ; chaque résolution est listée. Un commit qui ne change que ces versions reste signalé (à vérifier, non coché).
+Pour chaque commit concerné, la sélection propose de garder la version de la cible (par défaut) ou de prendre celle du
+commit (analyse approfondie requise). Versions de dépendances, plugins et propriétés restent à résoudre à la main.
 Cette règle vaut pour l'application depuis le navigateur, les scripts bash et PowerShell, et l'analyse.
 La version PowerShell n'a jamais été exécutée.
 
