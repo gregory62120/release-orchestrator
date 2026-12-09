@@ -207,7 +207,7 @@ export class App {
             role,
             branch: workspace.selection[role],
             selected,
-            status: selected && info ? checkTag(workspace.graph, info, selected.tag) : undefined,
+            status: selected && info ? checkTag(workspace.graph, info, selected.tag, projectName(path)) : undefined,
           };
         });
       return [{ path, files: matching, options, roles }];
