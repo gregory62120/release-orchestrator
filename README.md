@@ -32,7 +32,12 @@ dossier du projet, avec ou sans extension, dans n'importe quel sous-dossier) ave
 Pour chaque projet et chaque branche (Dev, Patch, TNR), choisissez la version cible : le **dernier tag de la branche**
 est comparé au tag attendu (`v1.2.0`, `1.2.0` et `nom-du-projet-1.2.0` sont équivalents : le nom du projet en début de tag est retiré) et les projets pas à jour sont mis en évidence, dans
 la synthèse, le tableau des versions et le rapport. L'application ne fait ni `fetch` ni `pull` : elle affiche la date du
-dernier fetch du projet des tags et les commandes à lancer.
+dernier fetch du projet des tags et les commandes à lancer. Quand le fichier d'un projet porte un autre nom, saisissez ce nom
+sous le projet (liste de suggestions) : il est mémorisé et modifiable ; vide, le nom du projet est utilisé. Ce nom est aussi
+retiré du début des tags.
+
+Les branches choisies (Dev, Patch, TNR, et la branche racine des branches de travail) sont mémorisées par projet ; une
+branche disparue est remplacée par la proposition automatique.
 
 ## Appliquer les cherry-picks manquants (mode dossier)
 

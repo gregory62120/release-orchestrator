@@ -40,6 +40,30 @@ function loadKeywords(): string {
   }
 }
 
+const BRANCHES_KEY = 'release-orchestrator.branch-choices';
+const TAG_ALIASES_KEY = 'release-orchestrator.tag-aliases';
+
+interface SavedSettings {
+  selection?: RoleBranches;
+  overrides?: Record<string, Role>;
+}
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? '') ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveJson(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // stockage indisponible : le choix ne vaut que pour cette session
+  }
+}
+
 const TAG_CHOICES_KEY = 'release-orchestrator.tag-choices';
 
 function loadTagChoices(): Record<string, string> {
@@ -86,9 +110,22 @@ interface Project {
 
 type Mode = 'manual' | 'folder';
 
-function toWorkspace(graph: ParsedGraph): Workspace {
+/** Branches proposées, puis celles déjà choisies pour ce projet quand elles existent encore. */
+function toWorkspace(graph: ParsedGraph, saved?: SavedSettings): Workspace {
   const s = suggestBranches(graph);
-  return { graph, selection: { tnr: s.tnr ?? '', patch: s.patch ?? '', dev: s.dev ?? '' }, overrides: {} };
+  const exists = (name: string) => graph.branches.some((b) => b.name === name);
+  const suggested: RoleBranches = { tnr: s.tnr ?? '', patch: s.patch ?? '', dev: s.dev ?? '' };
+  const selection = { ...suggested };
+  for (const role of ROLES) {
+    const choice = saved?.selection?.[role];
+    // Un choix « aucune » est conservé ; une branche disparue est remplacée par la proposition.
+    if (choice === '' && role !== 'dev') selection[role] = '';
+    else if (choice && exists(choice)) selection[role] = choice;
+  }
+  const overrides = Object.fromEntries(
+    Object.entries(saved?.overrides ?? {}).filter(([branch, role]) => exists(branch) && ROLES.includes(role)),
+  );
+  return { graph, selection, overrides };
 }
 
 function mergeResults(before: PickResult[], after: PickResult[]): PickResult[] {
@@ -180,12 +217,32 @@ export class App {
   protected readonly tagLoading = signal('');
   protected readonly tagError = signal('');
   private readonly tagChoices = signal(loadTagChoices());
+  /** Nom de fichier saisi à la main, par projet, quand il diffère du nom du projet. */
+  private readonly tagAliases = signal<Record<string, string>>(loadJson(TAG_ALIASES_KEY, {}));
+  protected readonly tagAvailable = signal<string[]>([]);
   private tagToken = 0;
 
   /** Noms de projets, sous forme de texte pour ne relancer la lecture que s'ils changent. */
-  private readonly projectNames = computed(() =>
-    [...new Set(this.projects().filter((p) => !p.error).map((p) => projectName(p.path)))].sort().join('\n'),
-  );
+  private readonly projectNames = computed(() => {
+    const aliases = this.tagAliases();
+    const names = this.projects()
+      .filter((p) => !p.error)
+      .map((p) => (aliases[this.tagKeyOf(p.path)] ?? projectName(p.path)).toLowerCase());
+    return [...new Set(names)].sort().join('\n');
+  });
+
+  private tagKeyOf(path: string) {
+    return `${this.folderName()}/${path}`;
+  }
+
+  protected chooseAlias({ path, value }: { path: string; value: string }) {
+    const next = { ...this.tagAliases() };
+    const name = value.trim();
+    if (name) next[this.tagKeyOf(path)] = name;
+    else delete next[this.tagKeyOf(path)];
+    this.tagAliases.set(next);
+    saveJson(TAG_ALIASES_KEY, next);
+  }
 
   protected readonly tagRows = computed<TagRow[]>(() => {
     if (!this.tagDir()) return [];
@@ -195,7 +252,9 @@ export class App {
     return this.projects().flatMap(({ path, workspace }, i) => {
       const summary = summaries[i];
       if (!workspace || summary.excluded || summary.error) return [];
-      const matching = files.filter((f) => f.name === projectName(path));
+      const alias = this.tagAliases()[this.tagKeyOf(path)];
+      const lookup = (alias ?? projectName(path)).toLowerCase();
+      const matching = files.filter((f) => f.name === lookup);
       const options = matching.flatMap((f) => f.entries);
       const analysis = summary.analysis;
       const roles = (['dev', 'patch', 'tnr'] as Role[])
@@ -207,10 +266,10 @@ export class App {
             role,
             branch: workspace.selection[role],
             selected,
-            status: selected && info ? checkTag(workspace.graph, info, selected.tag, projectName(path)) : undefined,
+            status: selected && info ? checkTag(workspace.graph, info, selected.tag, [projectName(path), alias ?? '']) : undefined,
           };
         });
-      return [{ path, files: matching, options, roles }];
+      return [{ path, alias, lookup, files: matching, options, roles }];
     });
   });
 
@@ -323,10 +382,11 @@ export class App {
     this.tagLoading.set('Lecture du projet des tags…');
     this.tagError.set('');
     try {
-      const files = await readTagFiles(root, new Set(names ? names.split('\n') : []));
+      const { files, available } = await readTagFiles(root, new Set(names ? names.split('\n') : []));
       const fetched = await lastFetch(root);
       if (token !== this.tagToken) return;
       this.tagFiles.set(files);
+      this.tagAvailable.set(available);
       this.tagFetched.set(fetched);
     } catch (e) {
       if (token === this.tagToken) this.tagError.set(`Lecture impossible : ${(e as Error).message}`);
@@ -579,7 +639,7 @@ export class App {
             const kept = previous.get(path);
             // Les branches choisies sont gardées, sauf si l'une d'elles n'existe plus.
             const valid = kept && ROLES.every((r) => !kept.selection[r] || graph.branches.some((b) => b.name === kept.selection[r]));
-            const workspace = kept && valid ? { ...kept, graph } : toWorkspace(graph);
+            const workspace = kept && valid ? { ...kept, graph } : toWorkspace(graph, this.branchChoices()[this.settingsKey(path)]);
             project = { path, dir, gitDir, workspace };
           } else {
             project = { path, dir, error: 'Worktree ou sous-module : dépôt situé ailleurs, non lisible' };
@@ -602,10 +662,20 @@ export class App {
     if (this.mode() === 'manual') {
       this.manual.update((w) => w && change(w));
     } else {
-      this.projects.update((all) =>
-        all.map((p) => (p.path === this.activePath() && p.workspace ? { ...p, workspace: change(p.workspace) } : p)),
-      );
+      const active = this.projects().find((p) => p.path === this.activePath() && p.workspace);
+      if (!active?.workspace) return;
+      const next = change(active.workspace);
+      this.projects.update((all) => all.map((p) => (p === active ? { ...p, workspace: next } : p)));
+      // Les branches choisies sont mémorisées pour ce projet.
+      this.branchChoices.update((all) => ({ ...all, [this.settingsKey(active.path)]: { selection: next.selection, overrides: next.overrides } }));
+      saveJson(BRANCHES_KEY, this.branchChoices());
     }
+  }
+
+  private readonly branchChoices = signal<Record<string, SavedSettings>>(loadJson(BRANCHES_KEY, {}));
+
+  private settingsKey(path: string) {
+    return `${this.folderName()}/${path}`;
   }
 
   protected pick(role: Role, name: string) {
