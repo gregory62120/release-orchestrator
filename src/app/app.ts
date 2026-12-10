@@ -40,7 +40,7 @@ function loadKeywords(): string {
   }
 }
 
-const BRANCHES_KEY = 'release-orchestrator.branch-choices';
+const BRANCHES_KEY = 'release-orchestrator.branch-choices.v2';
 const TAG_ALIASES_KEY = 'release-orchestrator.tag-aliases';
 
 interface SavedSettings {
@@ -667,9 +667,17 @@ export class App {
       const next = change(active.workspace);
       this.projects.update((all) => all.map((p) => (p === active ? { ...p, workspace: next } : p)));
       // Les branches choisies sont mémorisées pour ce projet.
-      this.branchChoices.update((all) => ({ ...all, [this.settingsKey(active.path)]: { selection: next.selection, overrides: next.overrides } }));
+      this.branchChoices.update((all) => ({ ...all, [this.settingsKey(active.path)]: this.remember(this.settingsKey(active.path), active.workspace!, next) }));
       saveJson(BRANCHES_KEY, this.branchChoices());
     }
+  }
+
+  /** Ne mémorise que ce que l'utilisateur vient de changer : une proposition automatique ne doit pas devenir un choix figé. */
+  private remember(key: string, before: Workspace, after: Workspace): SavedSettings {
+    const saved = this.branchChoices()[key] ?? {};
+    const selection: Partial<RoleBranches> = { ...saved.selection };
+    for (const role of ROLES) if (after.selection[role] !== before.selection[role]) selection[role] = after.selection[role];
+    return { selection: selection as RoleBranches, overrides: after.overrides };
   }
 
   private readonly branchChoices = signal<Record<string, SavedSettings>>(loadJson(BRANCHES_KEY, {}));
