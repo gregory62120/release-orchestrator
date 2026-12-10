@@ -233,7 +233,13 @@
                 ✓ Tous les projets contrôlés sont à jour.
               </p>
             }
-            <app-tag-panel class="mt-3" [rows]="tagRows()" (choose)="chooseTag($event)" />
+            <app-tag-panel
+              class="mt-3"
+              [rows]="tagRows()"
+              [available]="tagAvailable()"
+              (choose)="chooseTag($event)"
+              (alias)="chooseAlias($event)"
+            />
           }
         </section>
       }
