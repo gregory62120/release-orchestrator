@@ -10,6 +10,11 @@ const COLUMNS: Role[] = ['dev', 'patch', 'tnr'];
   selector: 'app-tag-panel',
   host: { class: 'block' },
   template: `
+    <datalist id="tag-file-names">
+      @for (n of available(); track n) {
+        <option [value]="n"></option>
+      }
+    </datalist>
     <div class="overflow-x-auto">
       <table class="w-full text-left text-sm">
         <thead class="text-xs uppercase tracking-wide text-slate-500">
@@ -29,9 +34,20 @@ const COLUMNS: Role[] = ['dev', 'patch', 'tnr'];
                   <span class="block text-xs text-slate-500">{{ filesLabel(row) }}</span>
                 } @else {
                   <span class="block text-xs text-amber-700">
-                    Aucun fichier « {{ name(row.path) }} » dans le projet des tags
+                    Aucun fichier « {{ row.lookup }} » dans le projet des tags
                   </span>
                 }
+                <input
+                  type="text"
+                  list="tag-file-names"
+                  class="mt-1 w-44 rounded-md border-0 bg-white px-2 py-1 text-xs ring-1 ring-slate-300 placeholder:text-slate-400"
+                  [class.ring-indigo-500]="!!row.alias"
+                  [value]="row.alias ?? ''"
+                  [placeholder]="'Nom du fichier : ' + name(row.path)"
+                  [attr.aria-label]="'Nom du fichier de ' + row.path + ' dans le projet des tags'"
+                  title="Nom du fichier dans le projet des tags, si différent du nom du projet. Vide : nom du projet."
+                  (change)="alias.emit({ path: row.path, value: $any($event.target).value })"
+                />
               </td>
               @for (c of columns; track c) {
                 <td class="px-3 py-3">
@@ -73,6 +89,9 @@ const COLUMNS: Role[] = ['dev', 'patch', 'tnr'];
 })
 export class TagPanel {
   readonly rows = input.required<TagRow[]>();
+  /** Noms de fichiers du projet des tags, proposés à la saisie. */
+  readonly available = input<string[]>([]);
+  readonly alias = output<{ path: string; value: string }>();
   readonly choose = output<{ path: string; role: Role; value: string }>();
 
   protected readonly columns = COLUMNS;

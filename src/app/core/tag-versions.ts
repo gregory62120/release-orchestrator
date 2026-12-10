@@ -10,6 +10,12 @@ export interface TagEntry {
   file: string;
 }
 
+export interface TagFiles {
+  files: TagFile[];
+  /** Noms de tous les fichiers du projet des tags (sans extension), pour proposer un nom à la main. */
+  available: string[];
+}
+
 export interface TagFile {
   /** Nom du projet auquel le fichier correspond, en minuscules. */
   name: string;
@@ -43,8 +49,9 @@ export function parseVersions(text: string): { key: string; tag: string }[] {
  * Lit les fichiers du projet des tags dont le nom (avec ou sans extension) est celui d'un projet.
  * `names` : noms de projets en minuscules.
  */
-export async function readTagFiles(root: DirEntry, names: ReadonlySet<string>): Promise<TagFile[]> {
+export async function readTagFiles(root: DirEntry, names: ReadonlySet<string>): Promise<TagFiles> {
   const found: TagFile[] = [];
+  const available = new Set<string>();
   const visit = async (dir: DirEntry, folder: string, depth: number) => {
     for (const [name, entry] of await dir.entries()) {
       if (name.startsWith('.')) continue;
@@ -54,6 +61,7 @@ export async function readTagFiles(root: DirEntry, names: ReadonlySet<string>): 
       }
       const lower = name.toLowerCase();
       const withoutExtension = lower.includes('.') ? lower.slice(0, lower.lastIndexOf('.')) : lower;
+      available.add(name.includes('.') ? name.slice(0, name.lastIndexOf('.')) : name);
       const match = [lower, withoutExtension].find((n) => names.has(n));
       if (!match) continue;
       const file = await entry.file();
@@ -64,7 +72,7 @@ export async function readTagFiles(root: DirEntry, names: ReadonlySet<string>): 
     }
   };
   await visit(root, '', 0);
-  return found.sort((a, b) => a.path.localeCompare(b.path));
+  return { files: found.sort((a, b) => a.path.localeCompare(b.path)), available: [...available].sort((a, b) => a.localeCompare(b)) };
 }
 
 /** Date du dernier `git fetch` du projet des tags (fichier FETCH_HEAD), si connue. */
@@ -94,13 +102,15 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * Le numéro de version d'un tag : sans le nom du projet qui le précède (`test-ui-2027.01.07`, `Test-UI_2027.01.07`)
  * ni le `v` (`v1.2.0`).
  */
-export function bareTag(tag: string, project: string): string {
-  const prefix = project ? new RegExp(`^${escape(project)}[-_./ ]*`, 'i') : undefined;
+export function bareTag(tag: string, project: string | string[]): string {
+  // Le nom le plus long d'abord : « api-gateway » avant « api ».
+  const names = [project].flat().filter(Boolean).sort((a, b) => b.length - a.length);
+  const prefix = names.length ? new RegExp(`^(?:${names.map(escape).join('|')})[-_./ ]*`, 'i') : undefined;
   return (prefix ? tag.replace(prefix, '') : tag).replace(/^v/i, '');
 }
 
 /** « À jour » : le dernier tag de la branche est exactement le tag attendu. */
-export function checkTag(graph: ParsedGraph, info: VersionInfo, expected: string, project = ''): TagStatus {
+export function checkTag(graph: ParsedGraph, info: VersionInfo, expected: string, project: string | string[] = ''): TagStatus {
   const same = (a: string, b: string) => a === b || bareTag(a, project) === bareTag(b, project);
   const holders = graph.commits.filter((c) => c.tags.some((t) => same(t, expected)));
   const exists = holders.length > 0;
@@ -146,6 +156,10 @@ export interface TagRole {
 
 export interface TagRow {
   path: string;
+  /** Nom saisi à la main pour retrouver le fichier. */
+  alias?: string;
+  /** Nom effectivement cherché dans le projet des tags. */
+  lookup: string;
   files: TagFile[];
   /** Toutes les lignes proposées, tous fichiers confondus. */
   options: TagEntry[];
