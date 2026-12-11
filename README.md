@@ -36,6 +36,9 @@ dernier fetch du projet des tags et les commandes à lancer. Quand le fichier d'
 sous le projet (liste de suggestions) : il est mémorisé et modifiable ; vide, le nom du projet est utilisé. Ce nom est aussi
 retiré du début des tags.
 
+À l'ouverture du projet des tags, l'application vérifie qu'il est sur la branche `dev` et à jour avec `origin/dev` (d'après le
+dernier fetch) et le signale sinon. La commande proposée (bash ou PowerShell) fait `fetch`, `checkout dev` puis `pull --ff-only`.
+
 Les branches choisies (Dev, Patch, TNR, et la branche racine des branches de travail) sont mémorisées par projet ; une
 branche disparue est remplacée par la proposition automatique.
 

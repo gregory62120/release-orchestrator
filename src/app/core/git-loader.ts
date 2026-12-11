@@ -205,3 +205,30 @@ export async function loadGraph(gitDir: DirEntry): Promise<ParsedGraph> {
   const head = (await git.currentBranch(repo)) || undefined;
   return { commits, byId, branches, head, warnings };
 }
+
+/** Où en est la branche `branch` d'un dépôt : branche courante, retard ou avance sur `origin/<branch>`. */
+export interface BranchState {
+  current?: string;
+  hasLocal: boolean;
+  hasRemote: boolean;
+  /** `origin/<branch>` a des commits que la branche locale n'a pas : un pull est nécessaire. */
+  behind: boolean;
+  /** La branche locale a des commits absents de `origin/<branch>`. */
+  ahead: boolean;
+}
+
+export async function branchState(gitDir: DirEntry, branch: string): Promise<BranchState> {
+  const repo = { fs: readOnlyFs(gitDir), gitdir: '/git', cache: {} };
+  const resolve = (ref: string) => git.resolveRef({ ...repo, ref }).catch(() => undefined);
+  const current = (await git.currentBranch({ ...repo, fullname: false }).catch(() => undefined)) || undefined;
+  const local = await resolve(`refs/heads/${branch}`);
+  const remote = await resolve(`refs/remotes/origin/${branch}`);
+  const state: BranchState = { current, hasLocal: !!local, hasRemote: !!remote, behind: false, ahead: false };
+  if (local && remote && local !== remote) {
+    const isBehind = await git.isDescendent({ ...repo, oid: remote, ancestor: local, depth: -1 }).catch(() => false);
+    const isAhead = await git.isDescendent({ ...repo, oid: local, ancestor: remote, depth: -1 }).catch(() => false);
+    state.behind = isBehind || !isAhead;
+    state.ahead = isAhead || !isBehind;
+  }
+  return state;
+}
