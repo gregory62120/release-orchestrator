@@ -7,6 +7,7 @@ import { exportReport, type ExportFormat } from './core/export-report';
 import { findRepositories, fromFileList, fromHandle, type DirEntry } from './core/folder-source';
 import { parseGitGraph } from './core/graph-parser';
 import { loadLastFolder, saveLastFolder } from './core/last-folder';
+import type { BranchState } from './core/git-loader';
 import { checkTag, lastFetch, projectName, readTagFiles, optionId, type TagFile, type TagRow } from './core/tag-versions';
 import { ROLES, ROLE_LABEL, type ParsedGraph, type Role, type RoleBranches } from './core/models';
 import { ROLE_CHIP } from './core/role-style';
@@ -214,6 +215,17 @@ export class App {
   protected readonly tagName = signal('');
   protected readonly tagFiles = signal<TagFile[]>([]);
   protected readonly tagFetched = signal<number | undefined>(undefined);
+  protected readonly tagBranch = signal<BranchState | undefined>(undefined);
+  /** Ce qui empêche de considérer le projet des tags comme à jour sur dev. */
+  protected readonly tagBranchIssues = computed(() => {
+    const b = this.tagBranch();
+    if (!b) return [];
+    const issues: string[] = [];
+    if (!b.hasLocal) issues.push('la branche dev n\'existe pas en local');
+    if (b.current !== 'dev') issues.push(`le projet est sur « ${b.current ?? 'HEAD détachée'} », pas sur dev`);
+    if (b.behind) issues.push('dev est en retard sur origin/dev (pull à faire)');
+    return issues;
+  });
   protected readonly tagLoading = signal('');
   protected readonly tagError = signal('');
   private readonly tagChoices = signal(loadTagChoices());
@@ -303,11 +315,11 @@ export class App {
   });
   protected readonly updateBash = computed(() => {
     const dir = `'${this.tagName().replace(/'/g, `'\\''`)}'`;
-    return `git -C ${dir} fetch --all --prune --tags && git -C ${dir} pull --ff-only`;
+    return `git -C ${dir} fetch --all --prune --tags && git -C ${dir} checkout dev && git -C ${dir} pull --ff-only`;
   });
   protected readonly updatePowerShell = computed(() => {
     const dir = `'${this.tagName().replace(/['‘’]/g, '$&$&')}'`;
-    return `git -C ${dir} fetch --all --prune --tags; git -C ${dir} pull --ff-only`;
+    return `git -C ${dir} fetch --all --prune --tags; if ($?) { git -C ${dir} checkout dev }; if ($?) { git -C ${dir} pull --ff-only }`;
   });
 
   private tagKey(path: string, role: Role) {
@@ -384,7 +396,10 @@ export class App {
     try {
       const { files, available } = await readTagFiles(root, new Set(names ? names.split('\n') : []));
       const fetched = await lastFetch(root);
+      const gitDir = (await root.entries()).get('.git');
+      const state = gitDir?.kind === 'dir' ? await (await import('./core/git-loader')).branchState(gitDir, 'dev').catch(() => undefined) : undefined;
       if (token !== this.tagToken) return;
+      this.tagBranch.set(state);
       this.tagFiles.set(files);
       this.tagAvailable.set(available);
       this.tagFetched.set(fetched);
